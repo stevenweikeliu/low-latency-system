@@ -44,7 +44,7 @@ public class MatchingEngine {
 
     private void onOrderEvent(OrderEvent event) {
         int symbolId = event.symbolId();
-        OrderBook book = books.computeIfAbsent(symbolId, k -> new OrderBook());
+        OrderBook book = books.computeIfAbsent(symbolId, k -> new OnHeapOrderBook());
 
         switch (event.action()) {
             case 0: // NEW
@@ -67,7 +67,6 @@ public class MatchingEngine {
         long clientId = event.clientId();
         int side = event.side();
         int symbolId = event.symbolId();
-        long seq = seqCounter.incrementAndGet();
 
         if (side == 0) {
             // BUY: walk the ASK side
@@ -84,13 +83,12 @@ public class MatchingEngine {
                 }
 
                 long fillQty = Math.min(remaining, resting.quantity);
-                emitTrade(book, orderId, resting.orderId, resting.priceTicks, fillQty, symbolId);
-
                 remaining -= fillQty;
                 resting.quantity -= fillQty;
                 if (resting.quantity > 0) {
                     book.insert(resting); // put back with reduced qty
                 }
+                emitTrade(book, orderId, resting.orderId, resting.priceTicks, fillQty, symbolId);
             }
             // Residual rests on the bid side
             if (remaining > 0) {
@@ -110,13 +108,12 @@ public class MatchingEngine {
                 }
 
                 long fillQty = Math.min(remaining, resting.quantity);
-                emitTrade(book, resting.orderId, orderId, resting.priceTicks, fillQty, symbolId);
-
                 remaining -= fillQty;
                 resting.quantity -= fillQty;
                 if (resting.quantity > 0) {
                     book.insert(resting);
                 }
+                emitTrade(book, resting.orderId, orderId, resting.priceTicks, fillQty, symbolId);
             }
             if (remaining > 0) {
                 book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
