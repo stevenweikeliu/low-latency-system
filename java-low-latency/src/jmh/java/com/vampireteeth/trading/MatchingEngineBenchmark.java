@@ -1,0 +1,104 @@
+package com.vampireteeth.trading;
+
+import org.openjdk.jmh.annotations.*;
+import org.openjdk.jmh.infra.Blackhole;
+import org.openjdk.jmh.runner.Runner;
+import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.Options;
+import org.openjdk.jmh.runner.options.OptionsBuilder;
+
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+
+import static com.vampireteeth.trading.Main.ticks;
+
+/**
+ * JMH Skeleton for Low-Latency Benchmarking
+ * Save in: src/jmh/java/com/example/benchmark/LowLatencyBenchmark.java
+ */
+@BenchmarkMode({Mode.AverageTime, Mode.SampleTime})
+@OutputTimeUnit(TimeUnit.NANOSECONDS)
+@Warmup(iterations = 5, time = 1, timeUnit = TimeUnit.SECONDS)
+@Measurement(iterations = 5, time = 2, timeUnit = TimeUnit.SECONDS)
+@Fork(value = 1, jvmArgs = {"-XX:+UseZGC", "-XX:+AlwaysPreTouch"})
+@State(Scope.Thread)
+public class MatchingEngineBenchmark {
+
+    private static final int BATCH_SIZE = 1_000_000;
+    // Benchmark state variables (prevents constant folding by JIT)
+    private long seq;
+    private long priceMicros;
+    private MatchingEngine engine;
+    private Random rand;
+    private int[] clientIds;
+    private int[] clientIdIdxes = new int[BATCH_SIZE];
+    private int[] sides;
+    private int[] sideIdxes = new int[BATCH_SIZE];
+    private int[] symbols;
+    private int[] symbolsIdxes = new int[BATCH_SIZE];
+    private int[] quantities = new int[BATCH_SIZE];
+    private double[] prices = new double[BATCH_SIZE];
+
+    private volatile Blackhole blackhole;
+
+    @Setup(Level.Trial)
+    public void setup() {
+        clientIds = new int[]{100, 200, 300, 400}; // must be of size of power of 2
+        sides = new int[]{0,1}; // must be of size of power of 2
+        symbols = new int[]{0,1,2,3,4,5,6,7}; // must be of size of power of 2
+        rand = new Random();
+        seq = 1000L;
+
+        for (int i = 0; i < BATCH_SIZE; i++) {
+            int clientIdx = rand.nextInt() & (clientIds.length - 1);
+            int sideIdx = rand.nextInt() & (sides.length - 1);
+            int symbolIdx = rand.nextInt() & (symbols.length - 1);
+
+            clientIdIdxes[i] = clientIdx;
+            sideIdxes[i] = sideIdx;
+            symbolsIdxes[i] = symbolIdx;
+            double price = rand.nextDouble(190.00, 250.00);
+            int quantity = rand.nextInt(50, 200);
+            quantities[i] = quantity;
+            prices[i] = price;
+        }
+
+        engine = new MatchingEngine(1024, 1024,
+                (e, s, eob) -> this.blackhole.consume(e));
+        engine.start();
+    }
+
+    @TearDown(Level.Trial)
+    public void tearDown() {
+        // Clean up resources (e.g., closing ring buffers, sockets, off-heap buffers)
+    }
+
+    @Benchmark
+    @OperationsPerInvocation(value = BATCH_SIZE)
+    public void testOrder(Blackhole bh) {
+        runOrder(bh);
+    }
+
+    // Hotpath method being benchmarked
+    private void runOrder(Blackhole bh) {
+        this.blackhole = bh;
+        for (int i = 0; i < BATCH_SIZE; i++) {
+            int clientId = clientIds[clientIdIdxes[i]];
+            int side = sides[sideIdxes[i]];
+            int symbol = symbols[symbolsIdxes[i]];
+            engine.publishOrder(i, clientId, symbol, ticks(prices[i]), quantities[i], side, 0);  // SELL 100 @ 200.02
+        }
+    }
+
+    /**
+     * Main method to execute benchmark directly from IDE or CLI
+     */
+    public static void main(String[] args) throws RunnerException {
+        Options opt = new OptionsBuilder()
+                .include(MatchingEngineBenchmark.class.getName())
+                .addProfiler("gc") // Profile GC allocations per operation
+                .build();
+
+        new Runner(opt).run();
+    }
+}

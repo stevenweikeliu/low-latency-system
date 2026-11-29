@@ -18,7 +18,9 @@ class MatchingEngineTest {
     void setUp() {
         trades = new ArrayDeque<>();
         engine = new MatchingEngine(1024, 1024, this::enqueue);
+        engine.start();
     }
+
     private void enqueue(TradeEvent event, long seq, boolean eob) {
         trades.offer(event);
     }

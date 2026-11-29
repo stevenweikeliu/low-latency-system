@@ -15,6 +15,13 @@ public class MatchingEngine {
     private final RingBuffer<TradeEvent> tradeRing;
     private final Map<Integer, OrderBook> books = new HashMap<>();
     private final AtomicLong seqCounter = new AtomicLong(0);
+    private final Disruptor<OrderEvent> orderDisruptor;
+    private final Disruptor<TradeEvent> tradeDisruptor;
+
+    public MatchingEngine(int orderBufferSize, int tradeBufferSize) {
+        EventHandler<TradeEvent> noopHandler = (_e, s, e) -> {};
+        this(orderBufferSize, tradeBufferSize, noopHandler);
+    }
 
     public MatchingEngine(int orderBufferSize, int tradeBufferSize, EventHandler<TradeEvent> tradeEventHandler) {
         // Trade ring (downstream)
@@ -24,7 +31,7 @@ public class MatchingEngine {
                 DaemonThreadFactory.INSTANCE
         );
         tradeDisruptor.handleEventsWith(tradeEventHandler);
-        tradeDisruptor.start();
+        this.tradeDisruptor = tradeDisruptor;
         this.tradeRing = tradeDisruptor.getRingBuffer();
 
         // Order ring (ingress)
@@ -33,12 +40,22 @@ public class MatchingEngine {
                 orderBufferSize,
                 DaemonThreadFactory.INSTANCE
         );
+        this.orderDisruptor = orderDisruptor;
         orderDisruptor.handleEventsWith((event, seq, eob) ->
                 onOrderEvent(event)
         );
-        orderDisruptor.start();
         this.orderRing = orderDisruptor.getRingBuffer();
     }
+
+    public void start() {
+        this.tradeDisruptor.start();
+        this.orderDisruptor.start();
+    }
+
+    public void handlingTradeEventsWith(EventHandler<TradeEvent> eventHandler) {
+        this.tradeDisruptor.handleEventsWith(eventHandler);
+    }
+
 
     // ─── Called by the matching thread ONLY ───────────────────────────
 

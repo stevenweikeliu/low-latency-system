@@ -1,38 +1,75 @@
 plugins {
-	java
-	application
-	id("com.gradleup.shadow") version "9.6.1"
+    java
+    application
+    id("com.gradleup.shadow") version "9.6.1"
+	id("me.champeau.jmh") version "0.7.2"
 }
 
 group = "com.vampireteeth"
 version = "0.0.1-SNAPSHOT"
 
 repositories {
-	mavenCentral()
+    mavenCentral()
 }
 
 dependencies {
-	implementation("com.lmax:disruptor:4.0.0")
-	implementation("org.agrona:agrona:2.6.1")
-	testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
-	testImplementation("org.assertj:assertj-core:3.27.7")
-	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // Core JMH dependencies
+    jmh("org.openjdk.jmh:jmh-core:1.37")
+    jmh("org.openjdk.jmh:jmh-generator-annprocess:1.37")
+
+    // Implementation and test dependencies
+    implementation("com.lmax:disruptor:4.0.0")
+    implementation("org.agrona:agrona:2.6.1")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testImplementation("org.assertj:assertj-core:3.27.7")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+jmh {
+    jmhVersion.set("1.37")
+	warmupIterations.set(5)
+	iterations.set(5)
+	fork.set(1)
+	timeUnit.set("ns")
+	benchmarkMode.set (listOf(
+        "AverageTime",
+        "SampleTime"
+    ))
+	jvmArgs.set(listOf(
+        "-XX:+UseZGC",
+        "-XX:+AlwaysPreTouch"
+    ))
+	profilers.set(listOf("gc")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
+}
+
+// task to run the benchmark via command line
+// tasks.register<JavaExec>("runBenchmark") {
+//     group = "benchmark"
+//     description = "Runs JMH benchmark via main method"
+//     dependsOn(tasks.compileJava)
+//     mainClass.set("com.vampireteeth.trading.MatchingEngineBenchmark")
+//     classpath = sourceSets["jmh"].runtimeClasspath
+//     jvmArgs = listOf(
+//         "-XX:+UseZGC",
+//         "-XX:+AlwaysPreTouch"
+//     )
+// }
+
 java {
-	toolchain {
-		languageVersion = JavaLanguageVersion.of(25)
-	}
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
 }
 
 application {
-	mainClass = "com.vampireteeth.trading.Main"
+    mainClass = "com.vampireteeth.trading.Main"
 }
 
 tasks.shadowJar {
-	archiveClassifier.set("")  // no "-all" suffix
-	mergeServiceFiles()
+    archiveClassifier.set("")  // no "-all" suffix
+    mergeServiceFiles()
 }
+
 tasks.withType<Test> {
-	useJUnitPlatform()
+    useJUnitPlatform()
 }
