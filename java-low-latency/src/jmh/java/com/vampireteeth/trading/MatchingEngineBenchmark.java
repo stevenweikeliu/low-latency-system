@@ -71,6 +71,9 @@ public class MatchingEngineBenchmark {
     @TearDown(Level.Trial)
     public void tearDown() {
         // Clean up resources (e.g., closing ring buffers, sockets, off-heap buffers)
+        if (engine != null) {
+            engine.shutDown();
+        }
     }
 
     @Benchmark

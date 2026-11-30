@@ -37,7 +37,11 @@ jmh {
     ))
 	jvmArgs.set(listOf(
         "-XX:+UseZGC",
-        "-XX:+AlwaysPreTouch"
+        "-XX:+AlwaysPreTouch",
+        "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
+        "--add-opens=java.base/java.nio=ALL-UNNAMED",
+        "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
+        "--add-exports=java.base/sun.misc=ALL-UNNAMED"
     ))
 	profilers.set(listOf("gc")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
 }

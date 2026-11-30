@@ -11,12 +11,16 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public class MatchingEngine {
 
-    private final RingBuffer<OrderEvent> orderRing;
-    private final RingBuffer<TradeEvent> tradeRing;
     private final Map<Integer, OrderBook> books = new HashMap<>();
     private final AtomicLong seqCounter = new AtomicLong(0);
     private final Disruptor<OrderEvent> orderDisruptor;
     private final Disruptor<TradeEvent> tradeDisruptor;
+    private final Disruptor<LoggingEvent> loggingDisruptor;
+    private final RingBuffer<OrderEvent> orderRing;
+    private final RingBuffer<TradeEvent> tradeRing;
+    private final TradeLogger logger;
+    private final Thread loggingThread;
+    private volatile boolean running;
 
     public MatchingEngine(int orderBufferSize, int tradeBufferSize) {
         EventHandler<TradeEvent> noopHandler = (_e, s, e) -> {};
@@ -45,11 +49,36 @@ public class MatchingEngine {
                 onOrderEvent(event)
         );
         this.orderRing = orderDisruptor.getRingBuffer();
+        this.loggingDisruptor = new Disruptor<>(
+                LoggingEvent::new,
+                4096, // must be power of 2
+                DaemonThreadFactory.INSTANCE
+        );
+        // logging thread
+        this.logger = new ZeroAllocationTradeLogger();
+        this.loggingThread = new Thread(() -> {
+            while(running) {
+                this.logger.drainLogs();
+            }
+        }, "match-engine-logging-consumer-thread");
     }
 
     public void start() {
+        this.running = true;
+        this.loggingThread.start();
         this.tradeDisruptor.start();
         this.orderDisruptor.start();
+    }
+
+    public void shutDown() {
+        this.orderDisruptor.shutdown();
+        this.tradeDisruptor.shutdown();
+        this.running = false;
+        try {
+            this.loggingThread.join(10_000);
+        } catch (InterruptedException e) {
+            // ignored
+        }
     }
 
     public void handlingTradeEventsWith(EventHandler<TradeEvent> eventHandler) {
@@ -69,7 +98,7 @@ public class MatchingEngine {
                 break;
             case 1: // CANCEL
                 // TODO: remove from book by orderId
-                System.out.println("  [cancel] orderId=" + event.orderId());
+                logger.logOrderCancelled(System.currentTimeMillis(), event.orderId, 0);
                 break;
             case 2: // REPLACE
                 // TODO: cancel + re-insert
@@ -93,7 +122,7 @@ public class MatchingEngine {
 
                 // Self-trade check
                 if (resting.clientId == clientId) {
-                    System.out.println("  [reject] self-trade: " + orderId);
+                    logger.logSelfTradeRejected(System.nanoTime(), orderId, resting.orderId, clientId);
                     // put it back
                     book.insert(resting);
                     break;
@@ -106,11 +135,12 @@ public class MatchingEngine {
                     book.insert(resting); // put back with reduced qty
                 }
                 emitTrade(book, orderId, resting.orderId, resting.priceTicks, fillQty, symbolId);
+                logger.logExecution(System.nanoTime(), resting.orderId, resting.priceTicks, fillQty);
             }
             // Residual rests on the bid side
             if (remaining > 0) {
                 book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 0);
-                System.out.println("  [rest] BUY " + remaining + " @ " + (price / 10_000.0));
+                logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
             }
         } else {
             // SELL: walk the BID side
@@ -119,7 +149,7 @@ public class MatchingEngine {
                 if (resting == null) break;
 
                 if (resting.clientId == clientId) {
-                    System.out.println("  [reject] self-trade: " + orderId);
+                    logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, resting.orderId, clientId);
                     book.insert(resting);
                     break;
                 }
@@ -134,7 +164,7 @@ public class MatchingEngine {
             }
             if (remaining > 0) {
                 book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
-                System.out.println("  [rest] SELL " + remaining + " @ " + (price / 10_000.0));
+                logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
             }
         }
     }
