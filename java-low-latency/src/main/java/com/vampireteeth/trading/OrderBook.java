@@ -7,9 +7,23 @@ public interface OrderBook {
 
     void insertNewOrder(long orderId, long clientId, long price, long remaining, long seq, int side);
 
-    void insert(Order order);
+    long bestAskClientId();
 
-    Order pollFromBids();
+    long bestAskOrderId();
 
-    Order pollFromAsks();
+    long bestAskOrderQuantity();
+
+    long bestAskPriceTicks();
+
+    long bestBidClientId();
+
+    long bestBidOrderId();
+
+    long bestBidOrderQuantity();
+
+    long bestBidPriceTicks();
+
+    void updateBestAsk(long quantity);
+
+    void updateBestBid(long quantity);
 }

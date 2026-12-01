@@ -8,6 +8,13 @@ plugins {
 group = "com.vampireteeth"
 version = "0.0.1-SNAPSHOT"
 
+val agronaJvmArgs = listOf(
+    "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
+    "--add-opens=java.base/java.nio=ALL-UNNAMED",
+    "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
+    "--add-exports=java.base/sun.misc=ALL-UNNAMED",
+)
+
 repositories {
     mavenCentral()
 }
@@ -30,7 +37,8 @@ jmh {
 	warmupIterations.set(5)
 	iterations.set(5)
 	fork.set(1)
-	timeUnit.set("ns")
+    threads.set(1)
+    timeUnit.set("ns")
 	benchmarkMode.set (listOf(
         "AverageTime",
         "SampleTime"
@@ -43,7 +51,7 @@ jmh {
         "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
         "--add-exports=java.base/sun.misc=ALL-UNNAMED"
     ))
-	profilers.set(listOf("gc")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
+	profilers.set(listOf("gc", "stack")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
 }
 
 // task to run the benchmark via command line
@@ -74,6 +82,11 @@ tasks.shadowJar {
     mergeServiceFiles()
 }
 
-tasks.withType<Test> {
+tasks.withType<JavaExec>().configureEach {
+    jvmArgs(agronaJvmArgs)
+}
+
+tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    jvmArgs(agronaJvmArgs)
 }

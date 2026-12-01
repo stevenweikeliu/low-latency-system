@@ -16,11 +16,11 @@ import static com.vampireteeth.trading.Main.ticks;
  * JMH Skeleton for Low-Latency Benchmarking
  * Save in: src/jmh/java/com/example/benchmark/LowLatencyBenchmark.java
  */
-@BenchmarkMode({Mode.AverageTime, Mode.SampleTime})
-@OutputTimeUnit(TimeUnit.NANOSECONDS)
-@Warmup(iterations = 5, time = 1, timeUnit = TimeUnit.SECONDS)
-@Measurement(iterations = 5, time = 2, timeUnit = TimeUnit.SECONDS)
-@Fork(value = 1, jvmArgs = {"-XX:+UseZGC", "-XX:+AlwaysPreTouch"})
+// @BenchmarkMode({Mode.AverageTime, Mode.SampleTime})
+// @OutputTimeUnit(TimeUnit.NANOSECONDS)
+// @Warmup(iterations = 5, time = 1, timeUnit = TimeUnit.SECONDS)
+// @Measurement(iterations = 5, time = 2, timeUnit = TimeUnit.SECONDS)
+// @Fork(value = 1, jvmArgs = {"-XX:+UseZGC", "-XX:+AlwaysPreTouch"})
 @State(Scope.Thread)
 public class MatchingEngineBenchmark {
 

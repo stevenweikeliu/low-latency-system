@@ -90,7 +90,8 @@ public class MatchingEngine {
 
     private void onOrderEvent(OrderEvent event) {
         int symbolId = event.symbolId();
-        OrderBook book = books.computeIfAbsent(symbolId, k -> new OnHeapOrderBook());
+        // OrderBook book = books.computeIfAbsent(symbolId, k -> new OnHeapOrderBook());
+        OrderBook book = books.computeIfAbsent(symbolId, k -> new ZeroAllocationOrderBook());
 
         switch (event.action()) {
             case 0: // NEW
@@ -117,25 +118,31 @@ public class MatchingEngine {
         if (side == 0) {
             // BUY: walk the ASK side
             while (remaining > 0 && book.bestAsk() <= price) {
-                Order resting = book.pollFromAsks();
-                if (resting == null) break;
+                // Order resting = book.pollFromAsks();
+                // if (resting == null) break;
+                var bestAskClientId = book.bestAskClientId();
+                var bestAskOrderId = book.bestAskOrderId();
+                var bestAskQuantity = book.bestAskOrderQuantity();
+                var bestAskPriceTicks = book.bestAskPriceTicks();
+                if (bestAskClientId < 0) break;
 
                 // Self-trade check
-                if (resting.clientId == clientId) {
-                    logger.logSelfTradeRejected(System.nanoTime(), orderId, resting.orderId, clientId);
+                if (bestAskClientId == clientId) {
+                    logger.logSelfTradeRejected(System.nanoTime(), orderId, bestAskOrderId, clientId);
                     // put it back
-                    book.insert(resting);
+                    // book.insert(resting);
                     break;
                 }
 
-                long fillQty = Math.min(remaining, resting.quantity);
+                long fillQty = Math.min(remaining, bestAskQuantity);
                 remaining -= fillQty;
-                resting.quantity -= fillQty;
-                if (resting.quantity > 0) {
-                    book.insert(resting); // put back with reduced qty
-                }
-                emitTrade(book, orderId, resting.orderId, resting.priceTicks, fillQty, symbolId);
-                logger.logExecution(System.nanoTime(), resting.orderId, resting.priceTicks, fillQty);
+                bestAskQuantity -= fillQty;
+                // if (bestAskQuantity > 0) {
+                    // book.insert(resting); // put back with reduced qty
+                // }
+                book.updateBestAsk(bestAskQuantity);
+                emitTrade(book, orderId, bestAskOrderId, bestAskPriceTicks, fillQty, symbolId);
+                logger.logExecution(System.nanoTime(), bestAskOrderId, bestAskPriceTicks, fillQty);
             }
             // Residual rests on the bid side
             if (remaining > 0) {
@@ -145,22 +152,27 @@ public class MatchingEngine {
         } else {
             // SELL: walk the BID side
             while (remaining > 0 && book.bestBid() >= price) {
-                Order resting = book.pollFromBids();
-                if (resting == null) break;
+                // Order resting = book.pollFromBids();
+                // if (resting == null) break;
 
-                if (resting.clientId == clientId) {
-                    logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, resting.orderId, clientId);
-                    book.insert(resting);
+                var bestBidClientId = book.bestBidClientId();
+                var bestBidOrderId = book.bestBidOrderId();
+                var bestBidQuantity = book.bestBidOrderQuantity();
+                var bestBidPriceTicks = book.bestBidPriceTicks();
+                if (bestBidClientId < 0) break;
+
+                if (bestBidClientId == clientId) {
+                    logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, bestBidClientId, clientId);
+                    // book.insert(resting);
                     break;
                 }
 
-                long fillQty = Math.min(remaining, resting.quantity);
+                long fillQty = Math.min(remaining, bestBidQuantity);
                 remaining -= fillQty;
-                resting.quantity -= fillQty;
-                if (resting.quantity > 0) {
-                    book.insert(resting);
-                }
-                emitTrade(book, resting.orderId, orderId, resting.priceTicks, fillQty, symbolId);
+                bestBidQuantity -= fillQty;
+                book.updateBestBid(bestBidQuantity);
+                emitTrade(book, bestBidOrderId, orderId, bestBidPriceTicks, fillQty, symbolId);
+                logger.logExecution(System.nanoTime(), bestBidOrderId, bestBidPriceTicks, fillQty);
             }
             if (remaining > 0) {
                 book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
@@ -170,16 +182,22 @@ public class MatchingEngine {
     }
 
     private void emitTrade(OrderBook book, long buyId, long sellId, long priceTicks, long qty, int symbolId) {
-        tradeRing.publishEvent((event, seq) ->
-                event.set(buyId, sellId, priceTicks, qty, symbolId, System.nanoTime())
-        );
+        long seq = tradeRing.next();
+        try {
+            var event = tradeRing.get(seq);
+            event.set(buyId, sellId, priceTicks, qty, symbolId, System.nanoTime());
+        } finally {
+            tradeRing.publish(seq);
+        }
     }
 
     // ─── Public API ───────────────────────────────────────────────────
 
     public void publishOrder(long orderId, long clientId, int symbolId,
                              long priceTicks, long quantity, int side, int action) {
-        orderRing.publishEvent((event, seq) -> {
+        long seq = orderRing.next();
+        try {
+            var event = orderRing.get(seq);
             event.orderId = orderId;
             event.clientId = clientId;
             event.symbolId = symbolId;
@@ -188,7 +206,9 @@ public class MatchingEngine {
             event.side = side;
             event.action = action;
             event.seq = seq;
-        });
+        } finally {
+            orderRing.publish(seq);
+        }
     }
 
     public OrderBook getBook(int symbolId) {
