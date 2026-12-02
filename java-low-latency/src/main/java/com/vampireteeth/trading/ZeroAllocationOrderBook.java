@@ -70,9 +70,9 @@ public class ZeroAllocationOrderBook implements OrderBook {
                 // put the price level into bids map
                 if (!bids.containsKey(price)) {
                     bids.put(price, idx);
+                    bidLevelCount++;
                     // put the price into bidPrices as sorted
                     putInPricesAsSorted(bidPrices, bidLevelCount, price, true);
-                    bidLevelCount++;
                 }
             }
             // Add order to the priceLevel
@@ -126,7 +126,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
             pos++;
         }
         if (pos == count) {
-            // should not reach here
+            // Not found
             return;
         }
         // Found a slot
@@ -138,7 +138,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
 
     private void removeFromPrices(long[] prices, int count, long price, boolean isBid) {
         int pos = 0;
-        while (pos < count && (isBid ? prices[pos] < price : prices[pos] > price)) {
+        while (pos < count && (isBid ? prices[pos] > price : prices[pos] < price)) {
             pos++;
         }
         if (pos == count) {
