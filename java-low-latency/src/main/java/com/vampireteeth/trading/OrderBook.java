@@ -1,6 +1,45 @@
 package com.vampireteeth.trading;
 
 public interface OrderBook {
+    String MSG_PRICE_LEVEL_POOL_FULL = "Rejection from order book: Price Level Pool is Full!";
+    String MSG_BID_PRICE_ARRAY_FULL = "Rejection from order book: Bid Price Array is Full!";
+    String MSG_ASK_PRICE_ARRAY_FULL = "Rejection from order book: Ask Price Array is Full!";
+
+    IllegalStateException PRICE_LEVEL_POOL_FULL = new IllegalStateException() {
+        @Override
+        public String getMessage() {
+            return MSG_PRICE_LEVEL_POOL_FULL;
+        }
+
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            return this; // stop allocation introduced by JVM filling the stack trace
+        }
+    };
+
+    IllegalStateException BID_PRICE_ARRAY_FULL = new IllegalStateException() {
+        @Override
+        public String getMessage() {
+            return MSG_BID_PRICE_ARRAY_FULL;
+        }
+
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            return this; // stop allocation introduced by JVM filling the stack trace
+        }
+    };
+
+    IllegalStateException ASK_PRICE_ARRAY_FULL = new IllegalStateException() {
+        @Override
+        public String getMessage() {
+            return MSG_ASK_PRICE_ARRAY_FULL;
+        }
+
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            return this; // stop allocation introduced by JVM filling the stack trace
+        }
+    };
     long bestBid();
 
     long bestAsk();

@@ -57,7 +57,7 @@ public class MatchingEngineBenchmark {
             clientIdIdxes[i] = clientIdx;
             sideIdxes[i] = sideIdx;
             symbolsIdxes[i] = symbolIdx;
-            double price = rand.nextDouble(190.00, 250.00);
+            double price = rand.nextDouble(190.00, 200.00);
             int quantity = rand.nextInt(50, 200);
             quantities[i] = quantity;
             prices[i] = price;

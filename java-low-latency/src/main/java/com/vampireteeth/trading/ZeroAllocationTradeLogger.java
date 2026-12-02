@@ -133,30 +133,29 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
                     long id   = buffer.getLong(index + EXEC_OFFSET_ORDER_ID);
                     long px   = buffer.getLong(index + EXEC_OFFSET_PRICE);
                     long qty   = buffer.getLong(index + EXEC_OFFSET_QUANTITY);
-                    System.out.printf("[%d] EXECUTION orderId=%d price=%d qty=%d%n", ts, id, px, qty);
+                    // System.out.printf("[%d] EXECUTION orderId=%d price=%d qty=%d%n", ts, id, px, qty);
                 }
                 case MSG_TYPE_SELF_TRADE_REJECT -> {
                     long ts         = buffer.getLong(index + STR_OFFSET_TIMESTAMP);
                     long incomingId = buffer.getLong(index + STR_OFFSET_INCOMING_ID);
                     long restingId  = buffer.getLong(index + STR_OFFSET_RESTING_ID);
                     long clientId    = buffer.getLong(index + STR_OFFSET_CLIENT_ID);
-                    System.out.printf("[%d] STP REJECT incomingId=%d restingId=%d clientId=%d%n",
-                            ts, incomingId, restingId, clientId);
+                    // System.out.printf("[%d] STP REJECT incomingId=%d restingId=%d clientId=%d%n",
+                    //        ts, incomingId, restingId, clientId);
                 }
                 case MSG_TYPE_ORDER_CANCELLED -> {
                     long ts     = buffer.getLong(index + CANCEL_OFFSET_TIMESTAMP);
                     long id     = buffer.getLong(index + CANCEL_OFFSET_ORDER_ID);
                     long reason = buffer.getLong(index + CANCEL_OFFSET_REASON);
-                    System.out.printf("[%d] CANCEL orderId=%d reasonCode=%d%n", ts, id, reason);
+                    // System.out.printf("[%d] CANCEL orderId=%d reasonCode=%d%n", ts, id, reason);
                 }
                 case MSG_TYPE_ORDER_NEW -> {
                     long ts   = buffer.getLong(index + NEW_OFFSET_TIMESTAMP);
                     long id   = buffer.getLong(index + NEW_OFFSET_ORDER_ID);
                     long px   = buffer.getLong(index + NEW_OFFSET_PRICE);
                     long qty   = buffer.getLong(index + NEW_OFFSET_QUANTITY);
-                    System.out.printf("[%d] NEW orderId=%d price=%d qty=%d%n", ts, id, px, qty);
+                    // System.out.printf("[%d] NEW orderId=%d price=%d qty=%d%n", ts, id, px, qty);
                 }
-                default -> System.err.printf("Unknown message type ID: %d%n", msgTypeId);
             }
         });
     }

@@ -51,7 +51,7 @@ jmh {
         "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
         "--add-exports=java.base/sun.misc=ALL-UNNAMED"
     ))
-	profilers.set(listOf("gc", "stack")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
+	profilers.set(listOf("gc", "stack", "jfr:dir=build/reports/jmh/jfr")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
 }
 
 // task to run the benchmark via command line

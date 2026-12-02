@@ -15,7 +15,6 @@ public class MatchingEngine {
     private final AtomicLong seqCounter = new AtomicLong(0);
     private final Disruptor<OrderEvent> orderDisruptor;
     private final Disruptor<TradeEvent> tradeDisruptor;
-    private final Disruptor<LoggingEvent> loggingDisruptor;
     private final RingBuffer<OrderEvent> orderRing;
     private final RingBuffer<TradeEvent> tradeRing;
     private final TradeLogger logger;
@@ -49,11 +48,6 @@ public class MatchingEngine {
                 onOrderEvent(event)
         );
         this.orderRing = orderDisruptor.getRingBuffer();
-        this.loggingDisruptor = new Disruptor<>(
-                LoggingEvent::new,
-                4096, // must be power of 2
-                DaemonThreadFactory.INSTANCE
-        );
         // logging thread
         this.logger = new ZeroAllocationTradeLogger();
         this.loggingThread = new Thread(() -> {
@@ -146,8 +140,13 @@ public class MatchingEngine {
             }
             // Residual rests on the bid side
             if (remaining > 0) {
-                book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 0);
-                logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
+                try {
+                    book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 0);
+                    logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
+                } catch (RuntimeException e) {
+                    // TODO need to log properly as orderRejected
+                    logger.logOrderCancelled(System.nanoTime(), orderId, 0xFFFF);
+                }
             }
         } else {
             // SELL: walk the BID side
@@ -175,8 +174,14 @@ public class MatchingEngine {
                 logger.logExecution(System.nanoTime(), bestBidOrderId, bestBidPriceTicks, fillQty);
             }
             if (remaining > 0) {
-                book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
-                logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
+
+                try {
+                    book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
+                    logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
+                } catch (RuntimeException e) {
+                    // TODO need to log properly as orderRejected
+                    logger.logOrderCancelled(System.nanoTime(), orderId, 0xFFFF);
+                }
             }
         }
     }

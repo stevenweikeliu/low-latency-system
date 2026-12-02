@@ -60,15 +60,21 @@ public class ZeroAllocationOrderBook implements OrderBook {
                 idx = acquirePriceLevelIdx();
                 if (idx < 0) {
                     // full
-                    throw new RuntimeException("All price level are used in the pool");
+                    throw OrderBook.PRICE_LEVEL_POOL_FULL;
+                }
+                if (bidLevelCount == MAX_PRICE_LEVELS) {
+                    // Nothing will be done for now
+                    throw OrderBook.BID_PRICE_ARRAY_FULL;
                 }
                 levelPool[idx].reset(price);
                 // put the price level into bids map
-                bids.put(price, idx);
+                if (!bids.containsKey(price)) {
+                    bids.put(price, idx);
+                    // put the price into bidPrices as sorted
+                    putInPricesAsSorted(bidPrices, bidLevelCount, price, true);
+                    bidLevelCount++;
+                }
             }
-            // put the price into bidPrices as sorted
-            bidLevelCount++;
-            putInBidPricesAsSorted(bidLevelCount, price);
             // Add order to the priceLevel
             levelPool[idx].addOrder(orderId, qty, clientId);
         } else {
@@ -80,15 +86,21 @@ public class ZeroAllocationOrderBook implements OrderBook {
                 idx = acquirePriceLevelIdx();
                 if (idx < 0) {
                     // full
-                    throw new RuntimeException("All price level are used in the pool");
+                    throw OrderBook.PRICE_LEVEL_POOL_FULL;
+                }
+                if (askLevelCount == MAX_PRICE_LEVELS) {
+                    // Nothing will be done for now
+                    throw OrderBook.ASK_PRICE_ARRAY_FULL;
                 }
                 levelPool[idx].reset(price);
                 // put the price level into asks map
-                asks.put(price, idx);
+                if (!asks.containsKey(price)) {
+                    asks.put(price, idx);
+                    askLevelCount++;
+                    // put the price into askPrices as sorted
+                    putInPricesAsSorted(askPrices, askLevelCount, price, false);
+                }
             }
-            // put the price into bidPrices as sorted
-            askLevelCount++;
-            putInAskPricesAsSorted(askLevelCount, price);
             // Add order to the priceLevel
             levelPool[idx].addOrder(orderId, qty, clientId);
         }
@@ -108,65 +120,37 @@ public class ZeroAllocationOrderBook implements OrderBook {
         isLevelUsed[idx] = false;
     }
 
-    private void putInBidPricesAsSorted(int count, long price) {
-        long[] prices = bidPrices;
+    private void putInPricesAsSorted(long[] prices, int count, long price, boolean isBid) {
         int pos = 0;
-        while (pos < count && prices[pos] > price) {
+        while (pos < count && (isBid ? prices[pos] > price : prices[pos] < price)) {
             pos++;
         }
-        if (prices[pos] == price) {
-            // the price exist, no need to put in
+        if (pos == count) {
+            // should not reach here
             return;
         }
-        if (pos < count) {
-            System.arraycopy(prices, pos, prices, pos+1, count-pos);
-            prices[pos] = price;
+        // Found a slot
+        if (pos < count - 1) {
+            System.arraycopy(prices, pos, prices, pos + 1, count - 1 - pos);
         }
+        prices[pos] = price;
     }
 
-    private void removeFromBidPrices(int count, long price) {
-        long[] prices = bidPrices;
+    private void removeFromPrices(long[] prices, int count, long price, boolean isBid) {
         int pos = 0;
-        while (pos < count && prices[pos] > price) {
+        while (pos < count && (isBid ? prices[pos] < price : prices[pos] > price)) {
             pos++;
         }
-        if (prices[pos] != price) {
-            // the price does not exist, no need to remove
+        if (pos == count) {
+            // should not reach here
             return;
         }
-        if (pos < count) {
-            System.arraycopy(prices, pos+1, prices, pos, count-pos);
+        // Found a slot
+        if (pos < count - 1) {
+            System.arraycopy(prices, pos + 1, prices, pos, count - 1 - pos);
         }
-    }
-
-    private void putInAskPricesAsSorted(int count, long price) {
-        long[] prices = askPrices;
-        int pos = 0;
-        while (pos < count && prices[pos] < price) {
-            pos++;
-        }
-        if (prices[pos] == price) {
-            // the price exist, no need to put in
-            return;
-        }
-        if (pos < count) {
-            System.arraycopy(prices, pos, prices, pos+1, count-pos);
-            prices[pos] = price;
-        }
-    }
-
-    private void removeFromAskPrices(int count, long price) {
-        long[] prices = askPrices;
-        int pos = 0;
-        while (pos < count && prices[pos] > price) {
-            pos++;
-        }
-        if (prices[pos] != price) {
-            // the price does not exist, no need to remove
-            return;
-        }
-        if (pos < count) {
-            System.arraycopy(prices, pos+1, prices, pos, count-pos);
+        if (pos == count - 1) {
+            prices[pos] = isBid ? Long.MIN_VALUE : Long.MAX_VALUE;
         }
     }
 
@@ -236,7 +220,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
             // remove the priceLevel from the asks map
             var idx = (int)asks.remove(price);
             // remove the price from the ask prices
-            removeFromAskPrices(askLevelCount, price);
+            removeFromPrices(askPrices, askLevelCount, price, false);
             askLevelCount--;
             // put the priceLevel into the pool
             releasePriceLevelIdx(idx);
@@ -253,7 +237,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
             // remove the priceLevel from the bids map
             var idx = (int)bids.remove(price);
             // remove the price from the bids prices
-            removeFromBidPrices(askLevelCount, price);
+            removeFromPrices(bidPrices, bidLevelCount, price, true);
             bidLevelCount--;
             // put the priceLevel into the pool
             releasePriceLevelIdx(idx);
