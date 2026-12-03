@@ -8,9 +8,9 @@ import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 
 import java.util.Random;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadLocalRandom;
 
-import static com.vampireteeth.trading.Main.ticks;
+import static com.vampireteeth.trading.OrderBook.ticks;
 
 /**
  * JMH Skeleton for Low-Latency Benchmarking
@@ -46,8 +46,10 @@ public class MatchingEngineBenchmark {
         clientIds = new int[]{100, 200, 300, 400}; // must be of size of power of 2
         sides = new int[]{0,1}; // must be of size of power of 2
         symbols = new int[]{0,1,2,3,4,5,6,7}; // must be of size of power of 2
-        rand = new Random();
+        rand = ThreadLocalRandom.current();
         seq = 1000L;
+        var priceMean = 200.00;
+        var priceStdDev = .20;
 
         for (int i = 0; i < BATCH_SIZE; i++) {
             int clientIdx = rand.nextInt() & (clientIds.length - 1);
@@ -57,7 +59,7 @@ public class MatchingEngineBenchmark {
             clientIdIdxes[i] = clientIdx;
             sideIdxes[i] = sideIdx;
             symbolsIdxes[i] = symbolIdx;
-            double price = rand.nextDouble(190.00, 200.00);
+            double price = rand.nextGaussian(priceMean, priceStdDev);
             int quantity = rand.nextInt(50, 200);
             quantities[i] = quantity;
             prices[i] = price;

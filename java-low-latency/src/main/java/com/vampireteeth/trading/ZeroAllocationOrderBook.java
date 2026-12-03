@@ -27,6 +27,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
     // Reusable pool of PriceLevel objects to avoid allocations at runtime
     private final PriceLevel[] levelPool = new PriceLevel[MAX_PRICE_LEVELS * 2];
     private final boolean[] isLevelUsed = new boolean[MAX_PRICE_LEVELS * 2];
+    private int nextAcquireStartPoint;
 
     public ZeroAllocationOrderBook() {
         for (int i = 0; i < levelPool.length; i++) {
@@ -107,9 +108,10 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     private int acquirePriceLevelIdx() {
-        for (int i = 0; i < levelPool.length; i++) {
+        for (int i = nextAcquireStartPoint; i < levelPool.length; i++) {
             if (!isLevelUsed[i]) {
                 isLevelUsed[i] = true;
+                nextAcquireStartPoint = (i+1) % levelPool.length;
                 return i;
             }
         }
@@ -118,15 +120,22 @@ public class ZeroAllocationOrderBook implements OrderBook {
 
     private void releasePriceLevelIdx(int idx) {
         isLevelUsed[idx] = false;
+        levelPool[idx].reset(0);
+        nextAcquireStartPoint = idx;
     }
 
-    private void putInPricesAsSorted(long[] prices, int count, long price, boolean isBid) {
+    private int linearSearchPosInSortedPrices(long[] prices, int count, long price, boolean isBid) {
         int pos = 0;
         while (pos < count && (isBid ? prices[pos] > price : prices[pos] < price)) {
             pos++;
         }
-        if (pos == count) {
-            // Not found
+        return pos;
+    }
+
+    private void putInPricesAsSorted(long[] prices, int count, long price, boolean isBid) {
+        int pos = linearSearchPosInSortedPrices(prices, count, price, isBid);
+        if (prices[pos] == price) {
+            // price is already there, no need to put in
             return;
         }
         // Found a slot
@@ -137,12 +146,9 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     private void removeFromPrices(long[] prices, int count, long price, boolean isBid) {
-        int pos = 0;
-        while (pos < count && (isBid ? prices[pos] > price : prices[pos] < price)) {
-            pos++;
-        }
-        if (pos == count) {
-            // should not reach here
+        int pos = linearSearchPosInSortedPrices(prices, count, price, isBid);
+        if (prices[pos] != price) {
+            // price is not in the prices, no need to remove
             return;
         }
         // Found a slot

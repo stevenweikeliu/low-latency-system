@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayDeque;
 import java.util.Queue;
 
-import static com.vampireteeth.trading.Main.ticks;
+import static com.vampireteeth.trading.OrderBook.ticks;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MatchingEngineTest {

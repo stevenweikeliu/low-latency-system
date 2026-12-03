@@ -40,6 +40,12 @@ public interface OrderBook {
             return this; // stop allocation introduced by JVM filling the stack trace
         }
     };
+
+    // Price helper: 199.98 → 1_999_800 ticks (4 dp)
+    static long ticks(double price) {
+        return Math.round(price * 10_000);
+    }
+
     long bestBid();
 
     long bestAsk();

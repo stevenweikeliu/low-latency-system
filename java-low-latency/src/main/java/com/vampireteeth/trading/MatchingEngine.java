@@ -75,11 +75,6 @@ public class MatchingEngine {
         }
     }
 
-    public void handlingTradeEventsWith(EventHandler<TradeEvent> eventHandler) {
-        this.tradeDisruptor.handleEventsWith(eventHandler);
-    }
-
-
     // ─── Called by the matching thread ONLY ───────────────────────────
 
     private void onOrderEvent(OrderEvent event) {
@@ -112,8 +107,6 @@ public class MatchingEngine {
         if (side == 0) {
             // BUY: walk the ASK side
             while (remaining > 0 && book.bestAsk() <= price) {
-                // Order resting = book.pollFromAsks();
-                // if (resting == null) break;
                 var bestAskClientId = book.bestAskClientId();
                 var bestAskOrderId = book.bestAskOrderId();
                 var bestAskQuantity = book.bestAskOrderQuantity();
@@ -123,17 +116,12 @@ public class MatchingEngine {
                 // Self-trade check
                 if (bestAskClientId == clientId) {
                     logger.logSelfTradeRejected(System.nanoTime(), orderId, bestAskOrderId, clientId);
-                    // put it back
-                    // book.insert(resting);
                     break;
                 }
 
                 long fillQty = Math.min(remaining, bestAskQuantity);
                 remaining -= fillQty;
                 bestAskQuantity -= fillQty;
-                // if (bestAskQuantity > 0) {
-                    // book.insert(resting); // put back with reduced qty
-                // }
                 book.updateBestAsk(bestAskQuantity);
                 emitTrade(book, orderId, bestAskOrderId, bestAskPriceTicks, fillQty, symbolId);
                 logger.logExecution(System.nanoTime(), bestAskOrderId, bestAskPriceTicks, fillQty);
@@ -151,9 +139,6 @@ public class MatchingEngine {
         } else {
             // SELL: walk the BID side
             while (remaining > 0 && book.bestBid() >= price) {
-                // Order resting = book.pollFromBids();
-                // if (resting == null) break;
-
                 var bestBidClientId = book.bestBidClientId();
                 var bestBidOrderId = book.bestBidOrderId();
                 var bestBidQuantity = book.bestBidOrderQuantity();
@@ -162,7 +147,6 @@ public class MatchingEngine {
 
                 if (bestBidClientId == clientId) {
                     logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, bestBidClientId, clientId);
-                    // book.insert(resting);
                     break;
                 }
 
