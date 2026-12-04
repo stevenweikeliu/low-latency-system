@@ -19,7 +19,7 @@ public class MatchingEngine {
     private final RingBuffer<TradeEvent> tradeRing;
     private final TradeLogger logger;
     private final Thread loggingThread;
-    private volatile boolean running;
+    private final RunningTracker running;
 
     public MatchingEngine(int orderBufferSize, int tradeBufferSize) {
         EventHandler<TradeEvent> noopHandler = (_e, s, e) -> {};
@@ -50,15 +50,17 @@ public class MatchingEngine {
         this.orderRing = orderDisruptor.getRingBuffer();
         // logging thread
         this.logger = new ZeroAllocationTradeLogger();
+        // this.running = new RunningTrackerWithVarHandle();
+        this.running = new RunningTrackerWithVolatile();
         this.loggingThread = new Thread(() -> {
-            while(running) {
+            while(running.isRunning()) {
                 this.logger.drainLogs();
             }
         }, "match-engine-logging-consumer-thread");
     }
 
     public void start() {
-        this.running = true;
+        this.running.setRunning(true);
         this.loggingThread.start();
         this.tradeDisruptor.start();
         this.orderDisruptor.start();
@@ -67,12 +69,12 @@ public class MatchingEngine {
     public void shutDown() {
         this.orderDisruptor.shutdown();
         this.tradeDisruptor.shutdown();
-        this.running = false;
         try {
             this.loggingThread.join(10_000);
         } catch (InterruptedException e) {
             // ignored
         }
+        this.running.setRunning(false);
     }
 
     // ─── Called by the matching thread ONLY ───────────────────────────
@@ -88,7 +90,7 @@ public class MatchingEngine {
                 break;
             case 1: // CANCEL
                 // TODO: remove from book by orderId
-                logger.logOrderCancelled(System.currentTimeMillis(), event.orderId, 0);
+                logger.logOrderCancelled(System.nanoTime(), event.orderId, 0);
                 break;
             case 2: // REPLACE
                 // TODO: cancel + re-insert
@@ -106,66 +108,72 @@ public class MatchingEngine {
 
         if (side == 0) {
             // BUY: walk the ASK side
-            while (remaining > 0 && book.bestAsk() <= price) {
-                var bestAskClientId = book.bestAskClientId();
-                var bestAskOrderId = book.bestAskOrderId();
-                var bestAskQuantity = book.bestAskOrderQuantity();
-                var bestAskPriceTicks = book.bestAskPriceTicks();
-                if (bestAskClientId < 0) break;
-
-                // Self-trade check
-                if (bestAskClientId == clientId) {
-                    logger.logSelfTradeRejected(System.nanoTime(), orderId, bestAskOrderId, clientId);
-                    break;
-                }
-
-                long fillQty = Math.min(remaining, bestAskQuantity);
-                remaining -= fillQty;
-                bestAskQuantity -= fillQty;
-                book.updateBestAsk(bestAskQuantity);
-                emitTrade(book, orderId, bestAskOrderId, bestAskPriceTicks, fillQty, symbolId);
-                logger.logExecution(System.nanoTime(), bestAskOrderId, bestAskPriceTicks, fillQty);
-            }
-            // Residual rests on the bid side
-            if (remaining > 0) {
-                try {
-                    book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 0);
-                    logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
-                } catch (RuntimeException e) {
-                    // TODO need to log properly as orderRejected
-                    logger.logOrderCancelled(System.nanoTime(), orderId, 0xFFFF);
-                }
-            }
+            handleBuy(book, remaining, price, clientId, orderId, symbolId);
         } else {
             // SELL: walk the BID side
-            while (remaining > 0 && book.bestBid() >= price) {
-                var bestBidClientId = book.bestBidClientId();
-                var bestBidOrderId = book.bestBidOrderId();
-                var bestBidQuantity = book.bestBidOrderQuantity();
-                var bestBidPriceTicks = book.bestBidPriceTicks();
-                if (bestBidClientId < 0) break;
+            handleSell(book, remaining, price, clientId, orderId, symbolId);
+        }
+    }
 
-                if (bestBidClientId == clientId) {
-                    logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, bestBidClientId, clientId);
-                    break;
-                }
+    private void handleBuy(OrderBook book, long remaining, long price, long clientId, long orderId, int symbolId) {
+        while (remaining > 0 && book.bestAsk() <= price) {
+            var bestAskClientId = book.bestAskClientId();
+            var bestAskOrderId = book.bestAskOrderId();
+            var bestAskQuantity = book.bestAskOrderQuantity();
+            var bestAskPriceTicks = book.bestAskPriceTicks();
+            if (bestAskClientId < 0) break;
 
-                long fillQty = Math.min(remaining, bestBidQuantity);
-                remaining -= fillQty;
-                bestBidQuantity -= fillQty;
-                book.updateBestBid(bestBidQuantity);
-                emitTrade(book, bestBidOrderId, orderId, bestBidPriceTicks, fillQty, symbolId);
-                logger.logExecution(System.nanoTime(), bestBidOrderId, bestBidPriceTicks, fillQty);
+            // Self-trade check
+            if (bestAskClientId == clientId) {
+                logger.logSelfTradeRejected(System.nanoTime(), orderId, bestAskOrderId, clientId);
+                break;
             }
-            if (remaining > 0) {
 
-                try {
-                    book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
-                    logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
-                } catch (RuntimeException e) {
-                    // TODO need to log properly as orderRejected
-                    logger.logOrderCancelled(System.nanoTime(), orderId, 0xFFFF);
-                }
+            long fillQty = Math.min(remaining, bestAskQuantity);
+            remaining -= fillQty;
+            book.updateBestAsk(bestAskQuantity - fillQty);
+            emitTrade(book, orderId, bestAskOrderId, bestAskPriceTicks, fillQty, symbolId);
+            logger.logExecution(System.nanoTime(), bestAskOrderId, bestAskPriceTicks, fillQty);
+        }
+        // Residual rests on the bid side
+        if (remaining > 0) {
+            try {
+                book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 0);
+                logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
+            } catch (RuntimeException e) {
+                // TODO need to log properly as orderRejected
+                logger.logOrderCancelled(System.nanoTime(), orderId, 0xFFFF);
+            }
+        }
+    }
+
+    private void handleSell(OrderBook book, long remaining, long price, long clientId, long orderId, int symbolId) {
+        while (remaining > 0 && book.bestBid() >= price) {
+            var bestBidClientId = book.bestBidClientId();
+            var bestBidOrderId = book.bestBidOrderId();
+            var bestBidQuantity = book.bestBidOrderQuantity();
+            var bestBidPriceTicks = book.bestBidPriceTicks();
+            if (bestBidClientId < 0) break;
+
+            if (bestBidClientId == clientId) {
+                logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, bestBidClientId, clientId);
+                break;
+            }
+
+            long fillQty = Math.min(remaining, bestBidQuantity);
+            remaining -= fillQty;
+            book.updateBestBid(bestBidQuantity - fillQty);
+            emitTrade(book, bestBidOrderId, orderId, bestBidPriceTicks, fillQty, symbolId);
+            logger.logExecution(System.nanoTime(), bestBidOrderId, bestBidPriceTicks, fillQty);
+        }
+        if (remaining > 0) {
+
+            try {
+                book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
+                logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
+            } catch (RuntimeException e) {
+                // TODO need to log properly as orderRejected
+                logger.logOrderCancelled(System.nanoTime(), orderId, 0xFFFF);
             }
         }
     }

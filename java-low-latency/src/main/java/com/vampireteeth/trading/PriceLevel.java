@@ -1,5 +1,7 @@
 package com.vampireteeth.trading;
 
+import java.util.Arrays;
+
 /**
  * High-performance, zero-allocation PriceLevel tracking orders at a single price point.
  * Uses parallel primitive arrays in a ring buffer layout to maintain FIFO order.
@@ -35,6 +37,9 @@ public class PriceLevel {
     public void reset(long priceTicks) {
         this.priceTicks = priceTicks;
         this.totalVolume = 0L;
+        Arrays.fill(orderIds, 0L);
+        Arrays.fill(quantities, 0L);
+        Arrays.fill(clientIds, 0L);
         this.head = 0;
         this.tail = 0;
         this.count = 0;
