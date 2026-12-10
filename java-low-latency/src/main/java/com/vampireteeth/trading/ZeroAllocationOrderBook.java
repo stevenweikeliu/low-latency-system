@@ -279,3 +279,137 @@ public class ZeroAllocationOrderBook implements OrderBook {
         return levelPool[idx];
     }
 }
+
+class BitSet3LevelIndexPriceBook {
+    // We use 3 levels of storage to achieve O(1) best price retrieval, insertion and update
+    // This book can contain maximum 64 * 64 * 64 price tick index
+    // L0: long[4096] - each bit of the long indicates the corresponding price tick index
+    // L1: long[64] - 64 * 64 (4096) bits totally; each bit of the long leads to the index of L0
+    // L2: long - each bit (0-64) of the long leads to the index of L1
+
+    // Bids best
+    static final int L0_IDX_LIMIT = 1 << 12; // 4096;
+    static final int L1_IDX_LIMIT = 1 << 6; // 64;
+    private static final int MAX_ALLOWED_INDEX = L0_IDX_LIMIT * L1_IDX_LIMIT;
+
+    private final long[] bidsL0 = new long[L0_IDX_LIMIT];
+    private final long[] bidsL1 = new long[L1_IDX_LIMIT];
+    private long bidsL2 = 0L;
+
+    // Asks best
+    private final long[] asksL0 = new long[L0_IDX_LIMIT];
+    private final long[] asksL1 = new long[L1_IDX_LIMIT];
+    private long asksL2 = 0L;
+
+    BitSet3LevelIndexPriceBook() {
+        Arrays.fill(bidsL0, 0);
+        Arrays.fill(bidsL1, 0);
+        Arrays.fill(asksL0, 0);
+        Arrays.fill(asksL1, 0);
+    }
+
+    public int bestBid() {
+        if (bidsL2 == 0) {
+            return Integer.MIN_VALUE;
+        }
+        var l1Idx = 63 - Long.numberOfLeadingZeros(bidsL2);
+        var l0Idx = (l1Idx << 6) | (63 - Long.numberOfLeadingZeros(bidsL1[l1Idx]));
+        var bestBid = (l0Idx << 6) | (63 - Long.numberOfLeadingZeros(bidsL0[l0Idx]));
+        if (bestBid == 0) {
+            return Integer.MIN_VALUE;
+        }
+        return bestBid;
+    }
+
+    public int bestAsk() {
+        if (asksL2 == 0) {
+            return Integer.MAX_VALUE;
+        }
+        var l1Idx = Long.numberOfTrailingZeros(asksL2);
+        var l0Idx = (l1Idx << 6) | Long.numberOfTrailingZeros(asksL1[l1Idx]);
+        var bestAsk = (l0Idx << 6) | Long.numberOfTrailingZeros(asksL0[l0Idx]);
+        if (bestAsk == 0) {
+            return Integer.MAX_VALUE;
+        }
+        return bestAsk;
+    }
+
+    public void insertBid(int priceIndex) {
+        if (priceIndex >= MAX_ALLOWED_INDEX) {
+            throw OrderBook.BID_PRICE_ARRAY_FULL;
+        }
+        var h = (priceIndex >>> 12) & 63;
+        var m = (priceIndex >>> 6) & 63;
+        var l = (priceIndex & 63);
+        bidsL2 |= 1L << h;
+        bidsL1[h] |= 1L << m;
+        bidsL0[(h << 6)|m] |= 1L << l;
+    }
+
+    public void insertAsk(int priceIndex) {
+        if (priceIndex >= MAX_ALLOWED_INDEX) {
+            throw OrderBook.ASK_PRICE_ARRAY_FULL;
+        }
+        var h = (priceIndex >>> 12) & 63;
+        var m = (priceIndex >>> 6) & 63;
+        var l = (priceIndex & 63);
+        asksL2 |= 1L << h;
+        asksL1[h] |= 1L << m;
+        asksL0[(h << 6)|m] |= 1L << l;
+    }
+
+    public void removeBid(int priceIndex) {
+        var h = (priceIndex >>> 12) & 63;
+        var m = (priceIndex >>> 6) & 63;
+        var l = (priceIndex & 63);
+        var l1Idx = h;
+        var l0Idx = (h << 6) | m;
+        bidsL0[l0Idx] &= ~(1L << l);
+        if (bidsL0[l0Idx] == 0) {
+            bidsL1[l1Idx] &= ~(1L << m);
+        }
+        if (bidsL1[l1Idx] == 0) {
+            bidsL2 &= ~(1L << l1Idx);
+        }
+    }
+
+    public void removeAsk(int priceIndex) {
+        var h = (priceIndex >>> 12) & 63;
+        var m = (priceIndex >>> 6) & 63;
+        var l = (priceIndex & 63);
+        var l1Idx = h;
+        var l0Idx = (h << 6) | m;
+        asksL0[l0Idx] &= ~(1L << l);
+        if (asksL0[l0Idx] == 0) {
+            asksL1[l1Idx] &= ~(1L << m);
+        }
+        if (asksL1[l1Idx] == 0) {
+            asksL2 &= ~(1L << l1Idx);
+        }
+    }
+
+    long[] bidsL0() {
+        return bidsL0;
+    }
+
+    long[] bidsL1() {
+        return bidsL1;
+    }
+
+    long bidsL2() {
+        return bidsL2;
+    }
+
+    long[] asksL0() {
+        return asksL0;
+    }
+
+    long[] asksL1() {
+        return asksL1;
+    }
+
+    long asksL2() {
+        return asksL2;
+    }
+
+}
