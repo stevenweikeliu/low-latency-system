@@ -1,5 +1,6 @@
 package com.vampireteeth.trading;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -15,10 +16,18 @@ class MatchingEngineTest {
     private Queue<TradeEvent> trades;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         trades = new ArrayDeque<>();
-        engine = new MatchingEngine(1024, 1024, this::enqueue);
-        engine.start();
+        engine = new MatchingEngine(1024, 1024 * 8, this::enqueue);
+        engine.setUpOrderBook(0, ticks(195.00))
+                .start();
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (engine != null) {
+            engine.shutDown();
+        }
     }
 
     private void enqueue(TradeEvent event, long seq, boolean eob) {

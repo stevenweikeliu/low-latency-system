@@ -1,10 +1,14 @@
 package com.vampireteeth.trading;
 
+import org.agrona.BufferUtil;
+import org.agrona.MutableDirectBuffer;
+import org.agrona.concurrent.MessageHandler;
 import org.agrona.concurrent.UnsafeBuffer;
-import org.agrona.concurrent.ringbuffer.ManyToOneRingBuffer;
+import org.agrona.concurrent.ringbuffer.OneToOneRingBuffer;
 import org.agrona.concurrent.ringbuffer.RingBufferDescriptor;
 
-import java.nio.ByteBuffer;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Path;
 
 /**
  * Multi-event zero-allocation binary logger using Agrona RingBuffer.
@@ -13,53 +17,22 @@ import java.nio.ByteBuffer;
 public class ZeroAllocationTradeLogger implements TradeLogger {
 
     private static final int BUFFER_CAPACITY = 1024 * 1024 + RingBufferDescriptor.TRAILER_LENGTH;
+    private final JournalingMessageHandler journalingMessageHandler;
     private final UnsafeBuffer offHeapBuffer;
-    private final ManyToOneRingBuffer ringBuffer;
-
-    // Reusable thread-local encoding buffer (128 bytes scratch space)
-    private final ThreadLocal<UnsafeBuffer> scratchBuffer =
-            ThreadLocal.withInitial(() -> new UnsafeBuffer(ByteBuffer.allocateDirect(128)));
-
-    // --- Message Type Identifiers ---
-    public static final int MSG_TYPE_ORDER_EXECUTED    = 1;
-    public static final int MSG_TYPE_SELF_TRADE_REJECT  = 2;
-    public static final int MSG_TYPE_ORDER_CANCELLED    = 3;
-    public static final int MSG_TYPE_ORDER_NEW    = 4;
+    private final OneToOneRingBuffer ringBuffer;
+    private final MemorySegment ringBufferSegment;
 
     // --- Offset Definitions per Message Type ---
 
-    // Type 1: Order Executed (32 bytes)
-    private static final int EXEC_OFFSET_TIMESTAMP = 0;   // long (8 bytes)
-    private static final int EXEC_OFFSET_ORDER_ID  = 8;   // long (8 bytes)
-    private static final int EXEC_OFFSET_PRICE     = 16;  // long (8 bytes)
-    private static final int EXEC_OFFSET_QUANTITY  = 24;  // long  (8 bytes)
-    private static final int EXEC_MSG_LEN          = 32;
-
-    // Type 2: Self-Trade Rejected (32 bytes)
-    private static final int STR_OFFSET_TIMESTAMP  = 0;   // long (8 bytes)
-    private static final int STR_OFFSET_INCOMING_ID = 8;   // long (8 bytes)
-    private static final int STR_OFFSET_RESTING_ID  = 16;  // long (8 bytes)
-    private static final int STR_OFFSET_CLIENT_ID   = 24;  // long  (8 bytes)
-    private static final int STR_MSG_LEN           = 32;
-
-    // Type 3: Order Cancelled (24 bytes)
-    private static final int CANCEL_OFFSET_TIMESTAMP = 0;  // long (8 bytes)
-    private static final int CANCEL_OFFSET_ORDER_ID  = 8;  // long (8 bytes)
-    private static final int CANCEL_OFFSET_REASON    = 16; // long (8 bytes)
-    private static final int CANCEL_MSG_LEN          = 24;
-
-    // Type 4: New Order (32 bytes)
-    private static final int NEW_OFFSET_TIMESTAMP = 0; // long (8 bytes)
-    private static final int NEW_OFFSET_ORDER_ID = 8; // long (8 bytes)
-    private static final int NEW_OFFSET_PRICE     = 16;  // long (8 bytes)
-    private static final int NEW_OFFSET_QUANTITY  = 24;  // long  (8 bytes)
-    private static final int NEW_MSG_LEN          = 32;
-
     private volatile long droppedLogCount = 0;
 
-    public ZeroAllocationTradeLogger() {
-        this.offHeapBuffer = new UnsafeBuffer(ByteBuffer.allocateDirect(BUFFER_CAPACITY));
-        this.ringBuffer = new ManyToOneRingBuffer(offHeapBuffer);
+    public ZeroAllocationTradeLogger() throws Exception {
+        var directBuffer = BufferUtil.allocateDirectAligned(BUFFER_CAPACITY, 64);
+        this.offHeapBuffer = new UnsafeBuffer(directBuffer);
+        this.ringBufferSegment = MemorySegment.ofBuffer(directBuffer);
+        this.ringBuffer = new OneToOneRingBuffer(offHeapBuffer);
+        var journaler = new OffHeapEventJournaler(this.ringBufferSegment, Path.of("trading-journal.bin"), (1L<<27) /*128MB*/);
+        journalingMessageHandler = new JournalingMessageHandler(journaler);
     }
 
     // ------------------------------------------------------------------------
@@ -69,99 +42,103 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
     /** Log Order Execution */
     @Override
     public boolean logExecution(long timestamp, long orderId, long price, long quantity) {
-        UnsafeBuffer scratch = scratchBuffer.get();
-        scratch.putLong(EXEC_OFFSET_TIMESTAMP, timestamp);
-        scratch.putLong(EXEC_OFFSET_ORDER_ID, orderId);
-        scratch.putLong(EXEC_OFFSET_PRICE, price);
-        scratch.putLong(EXEC_OFFSET_QUANTITY, quantity);
-
-        return publish(MSG_TYPE_ORDER_EXECUTED, scratch, EXEC_MSG_LEN);
+        int index = ringBuffer.tryClaim(MessageLayout.MSG_TYPE_ORDER_EXECUTED, MessageLayout.EXEC_MSG_LEN);
+        if (index < 0) {
+            droppedLogCount++;
+            return false;
+        }
+        offHeapBuffer.putLong(index + MessageLayout.EXEC_OFFSET_TIMESTAMP, timestamp);
+        offHeapBuffer.putLong(index + MessageLayout.EXEC_OFFSET_ORDER_ID, orderId);
+        offHeapBuffer.putLong(index + MessageLayout.EXEC_OFFSET_PRICE, price);
+        offHeapBuffer.putLong(index + MessageLayout.EXEC_OFFSET_QUANTITY, quantity);
+        ringBuffer.commit(index);
+        return true;
     }
 
     /** Log Self-Trade Prevention Rejection */
     @Override
     public boolean logSelfTradeRejected(long timestamp, long incomingOrderId, long restingOrderId, long clientId) {
-        UnsafeBuffer scratch = scratchBuffer.get();
-        scratch.putLong(STR_OFFSET_TIMESTAMP, timestamp);
-        scratch.putLong(STR_OFFSET_INCOMING_ID, incomingOrderId);
-        scratch.putLong(STR_OFFSET_RESTING_ID, restingOrderId);
-        scratch.putLong(STR_OFFSET_CLIENT_ID, clientId);
-
-        return publish(MSG_TYPE_SELF_TRADE_REJECT, scratch, STR_MSG_LEN);
+        int index = ringBuffer.tryClaim(MessageLayout.MSG_TYPE_SELF_TRADE_REJECT, MessageLayout.STR_MSG_LEN);
+        if (index < 0) {
+            droppedLogCount++;
+            return false;
+        }
+        offHeapBuffer.putLong(index+ MessageLayout.STR_OFFSET_TIMESTAMP, timestamp);
+        offHeapBuffer.putLong(index+ MessageLayout.STR_OFFSET_INCOMING_ID, incomingOrderId);
+        offHeapBuffer.putLong(index+ MessageLayout.STR_OFFSET_RESTING_ID, restingOrderId);
+        offHeapBuffer.putLong(index+ MessageLayout.STR_OFFSET_CLIENT_ID, clientId);
+        ringBuffer.commit(index);
+        return true;
     }
 
     /** Log Order Cancellation */
     @Override
     public boolean logOrderCancelled(long timestamp, long orderId, long reasonCode) {
-        UnsafeBuffer scratch = scratchBuffer.get();
-        scratch.putLong(CANCEL_OFFSET_TIMESTAMP, timestamp);
-        scratch.putLong(CANCEL_OFFSET_ORDER_ID, orderId);
-        scratch.putLong(CANCEL_OFFSET_REASON, reasonCode);
-
-        return publish(MSG_TYPE_ORDER_CANCELLED, scratch, CANCEL_MSG_LEN);
+        int index = ringBuffer.tryClaim(MessageLayout.MSG_TYPE_ORDER_CANCELLED, MessageLayout.CANCEL_MSG_LEN);
+        if (index < 0) {
+            droppedLogCount++;
+            return false;
+        }
+        offHeapBuffer.putLong(index+ MessageLayout.CANCEL_OFFSET_TIMESTAMP, timestamp);
+        offHeapBuffer.putLong(index+ MessageLayout.CANCEL_OFFSET_ORDER_ID, orderId);
+        offHeapBuffer.putLong(index+ MessageLayout.CANCEL_OFFSET_REASON, reasonCode);
+        ringBuffer.commit(index);
+        return true;
     }
 
     @Override
     public boolean logOrderNew(long timestamp, long orderId, long price, long quantity) {
-        UnsafeBuffer scratch = scratchBuffer.get();
-        scratch.putLong(NEW_OFFSET_TIMESTAMP, timestamp);
-        scratch.putLong(NEW_OFFSET_ORDER_ID, orderId);
-        scratch.putLong(NEW_OFFSET_PRICE, price);
-        scratch.putLong(NEW_OFFSET_QUANTITY, quantity);
-
-        return publish(MSG_TYPE_ORDER_NEW, scratch, NEW_MSG_LEN);
-    }
-
-    private boolean publish(int msgTypeId, UnsafeBuffer src, int length) {
-        boolean published = ringBuffer.write(msgTypeId, src, 0, length);
-        if (!published) {
+        int index = ringBuffer.tryClaim(MessageLayout.MSG_TYPE_ORDER_NEW, MessageLayout.NEW_MSG_LEN);
+        if (index < 0) {
             droppedLogCount++;
+            return false;
         }
-        return published;
+        offHeapBuffer.putLong(index+ MessageLayout.NEW_OFFSET_TIMESTAMP, timestamp);
+        offHeapBuffer.putLong(index+ MessageLayout.NEW_OFFSET_ORDER_ID, orderId);
+        offHeapBuffer.putLong(index+ MessageLayout.NEW_OFFSET_PRICE, price);
+        offHeapBuffer.putLong(index+ MessageLayout.NEW_OFFSET_QUANTITY, quantity);
+        ringBuffer.commit(index);
+        return true;
     }
 
     // ------------------------------------------------------------------------
     // CONSUMER DISPATCHER LOOP (Executed on Background Logger thread)
     // ------------------------------------------------------------------------
-
     @Override
     public int drainLogs() {
-        return ringBuffer.read((msgTypeId, buffer, index, length) -> {
-            switch (msgTypeId) {
-                case MSG_TYPE_ORDER_EXECUTED -> {
-                    long ts   = buffer.getLong(index + EXEC_OFFSET_TIMESTAMP);
-                    long id   = buffer.getLong(index + EXEC_OFFSET_ORDER_ID);
-                    long px   = buffer.getLong(index + EXEC_OFFSET_PRICE);
-                    long qty   = buffer.getLong(index + EXEC_OFFSET_QUANTITY);
-                    // System.out.printf("[%d] EXECUTION orderId=%d price=%d qty=%d%n", ts, id, px, qty);
-                }
-                case MSG_TYPE_SELF_TRADE_REJECT -> {
-                    long ts         = buffer.getLong(index + STR_OFFSET_TIMESTAMP);
-                    long incomingId = buffer.getLong(index + STR_OFFSET_INCOMING_ID);
-                    long restingId  = buffer.getLong(index + STR_OFFSET_RESTING_ID);
-                    long clientId    = buffer.getLong(index + STR_OFFSET_CLIENT_ID);
-                    // System.out.printf("[%d] STP REJECT incomingId=%d restingId=%d clientId=%d%n",
-                    //        ts, incomingId, restingId, clientId);
-                }
-                case MSG_TYPE_ORDER_CANCELLED -> {
-                    long ts     = buffer.getLong(index + CANCEL_OFFSET_TIMESTAMP);
-                    long id     = buffer.getLong(index + CANCEL_OFFSET_ORDER_ID);
-                    long reason = buffer.getLong(index + CANCEL_OFFSET_REASON);
-                    // System.out.printf("[%d] CANCEL orderId=%d reasonCode=%d%n", ts, id, reason);
-                }
-                case MSG_TYPE_ORDER_NEW -> {
-                    long ts   = buffer.getLong(index + NEW_OFFSET_TIMESTAMP);
-                    long id   = buffer.getLong(index + NEW_OFFSET_ORDER_ID);
-                    long px   = buffer.getLong(index + NEW_OFFSET_PRICE);
-                    long qty   = buffer.getLong(index + NEW_OFFSET_QUANTITY);
-                    // System.out.printf("[%d] NEW orderId=%d price=%d qty=%d%n", ts, id, px, qty);
-                }
-            }
-        });
+        return ringBuffer.read(this.journalingMessageHandler, 64);
     }
 
     @Override
     public long getDroppedLogCount() {
         return droppedLogCount;
+    }
+
+    private static class JournalingMessageHandler implements MessageHandler {
+
+        private final OffHeapEventJournaler journaler;
+
+        private JournalingMessageHandler(OffHeapEventJournaler journaler) {
+            this.journaler = journaler;
+        }
+
+        @Override
+        public void onMessage(int msgTypeId, MutableDirectBuffer buffer, int index, int length) {
+            var srcSegment = MemorySegment.ofBuffer(buffer.byteBuffer());
+            switch (msgTypeId) {
+                case MessageLayout.MSG_TYPE_ORDER_EXECUTED -> {
+                    journaler.appendMessage(msgTypeId, index, MessageLayout.EXEC_MSG_LEN);
+                }
+                case MessageLayout.MSG_TYPE_SELF_TRADE_REJECT -> {
+                    journaler.appendMessage(msgTypeId, 0, MessageLayout.STR_MSG_LEN);
+                }
+                case MessageLayout.MSG_TYPE_ORDER_CANCELLED -> {
+                    journaler.appendMessage(msgTypeId, 0, MessageLayout.CANCEL_MSG_LEN);
+                }
+                case MessageLayout.MSG_TYPE_ORDER_NEW -> {
+                    journaler.appendMessage(msgTypeId, 0, MessageLayout.NEW_MSG_LEN);
+                }
+            }
+        }
     }
 }

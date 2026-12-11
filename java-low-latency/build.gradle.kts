@@ -27,6 +27,7 @@ dependencies {
     // Implementation and test dependencies
     implementation("com.lmax:disruptor:4.0.0")
     implementation("org.agrona:agrona:2.6.1")
+    implementation("net.openhft:affinity:3.23.3")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testImplementation("org.assertj:assertj-core:3.27.7")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

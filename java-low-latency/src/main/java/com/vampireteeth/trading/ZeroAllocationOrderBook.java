@@ -10,43 +10,47 @@ import java.util.Arrays;
 
 public class ZeroAllocationOrderBook implements OrderBook {
 
-    private static final int MAX_PRICE_LEVELS = 256;
-    private static final int PRICE_LEVEL_MAP_MAX_CAPACITY = 1 << 12; // 4096
+    private static final int MAX_PRICE_LEVELS = 1 << 12; // 64 * 64
     // Bid side: reverse order (highest price = best)
-    private final Long2LongHashMap bids = new Long2LongHashMap(PRICE_LEVEL_MAP_MAX_CAPACITY, 0.6f, -1);
+    private final Long2LongHashMap bids = new Long2LongHashMap(MAX_PRICE_LEVELS, 0.6f, -1);
 
     // Ask side: natural order (lowest price = best)
-    private final Long2LongHashMap asks = new Long2LongHashMap(PRICE_LEVEL_MAP_MAX_CAPACITY, 0.6f, -1);
+    private final Long2LongHashMap asks = new Long2LongHashMap(MAX_PRICE_LEVELS, 0.6f, -1);
 
     // --- 2. Sorted Flat Primitive Arrays for Top-of-Book Iteration ---
     private final long[] bidPrices = new long[MAX_PRICE_LEVELS];
     private final long[] askPrices = new long[MAX_PRICE_LEVELS];
+    private final long minPriceTick;
+    private final BitSet3LevelIndexPriceBook priceBook; // 64 * 64 * 64 priceTick indexes
 
-    private int bidLevelCount = 0;
-    private int askLevelCount = 0;
 
     // Reusable pool of PriceLevel objects to avoid allocations at runtime
+    private int bidLevelCount = 0;
+    private int askLevelCount = 0;
     private final PriceLevel[] levelPool = new PriceLevel[MAX_PRICE_LEVELS * 2];
     private final IntArrayQueue levelIdxQueue = new IntArrayQueue(MAX_PRICE_LEVELS * 2, -1);
 
-    public ZeroAllocationOrderBook() {
+    public ZeroAllocationOrderBook(long minPriceTick) {
+        this.minPriceTick = minPriceTick;
+        Arrays.fill(bidPrices, Integer.MAX_VALUE);
+        Arrays.fill(askPrices, Integer.MAX_VALUE);
+        this.priceBook = new BitSet3LevelIndexPriceBook();
         for (int i = 0; i < levelPool.length; i++) {
             levelPool[i] = new PriceLevel();
             levelIdxQueue.offerInt(i);
         }
-        Arrays.fill(bidPrices, Integer.MAX_VALUE);
-
-        Arrays.fill(askPrices, Integer.MAX_VALUE);
     }
 
     @Override
     public long bestBid() {
-        return bidLevelCount == 0 ? Long.MAX_VALUE: bidPrices[bidLevelCount-1];
+        // return bidLevelCount == 0 ? Long.MAX_VALUE: bidPrices[bidLevelCount-1];
+        return bidLevelCount == 0 ? Long.MAX_VALUE: this.priceBook.bestBid() + minPriceTick;
     }
 
     @Override
     public long bestAsk() {
-        return askLevelCount == 0 ? Long.MIN_VALUE : askPrices[0];
+        // return askLevelCount == 0 ? Long.MIN_VALUE : askPrices[0];
+        return askLevelCount == 0 ? Long.MIN_VALUE : this.priceBook.bestAsk() + minPriceTick;
     }
 
     @Override
@@ -80,7 +84,8 @@ public class ZeroAllocationOrderBook implements OrderBook {
                 asks.put(price, idx);
                 askLevelCount++;
                 // put the price into askPrices as sorted
-                putInPricesAsSorted(askPrices, askLevelCount, price);
+                // putInPricesAsSorted(askPrices, askLevelCount, price);
+                this.priceBook.insertAsk((int)(price - minPriceTick));
             }
         }
         // Add order to the priceLevel
@@ -107,7 +112,8 @@ public class ZeroAllocationOrderBook implements OrderBook {
                 bids.put(price, idx);
                 bidLevelCount++;
                 // put the price into bidPrices as sorted
-                putInPricesAsSorted(bidPrices, bidLevelCount, price);
+                // putInPricesAsSorted(bidPrices, bidLevelCount, price);
+                this.priceBook.insertBid((int)(price - minPriceTick));
             }
         }
         // Add order to the priceLevel
@@ -144,7 +150,6 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     private void putInPricesAsSorted(long[] prices, int count, long price) {
-        // int pos = linearSearchPosInSortedPrices(prices, count, price);
         int pos = binarySearchPosInSortedPrices(prices, count, price);
         if (prices[pos] == price) {
             // price is already there, no need to put in
@@ -158,7 +163,6 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     private void removeFromPrices(long[] prices, int count, long price) {
-        // int pos = linearSearchPosInSortedPrices(prices, count, price);
         int pos = binarySearchPosInSortedPrices(prices, count, price);
         if (prices[pos] != price) {
             // price is not in the prices, no need to remove
@@ -239,7 +243,8 @@ public class ZeroAllocationOrderBook implements OrderBook {
             // remove the priceLevel from the asks map
             var idx = (int)asks.remove(price);
             // remove the price from the ask prices
-            removeFromPrices(askPrices, askLevelCount, price);
+            // removeFromPrices(askPrices, askLevelCount, price);
+            this.priceBook.removeAsk((int)(price-minPriceTick));
             askLevelCount--;
             // put the priceLevel into the pool
             releasePriceLevelIdx(idx);
@@ -256,7 +261,8 @@ public class ZeroAllocationOrderBook implements OrderBook {
             // remove the priceLevel from the bids map
             var idx = (int)bids.remove(price);
             // remove the price from the bids prices
-            removeFromPrices(bidPrices, bidLevelCount, price);
+            // removeFromPrices(bidPrices, bidLevelCount, price);
+            this.priceBook.removeBid((int)(price - minPriceTick));
             bidLevelCount--;
             // put the priceLevel into the pool
             releasePriceLevelIdx(idx);

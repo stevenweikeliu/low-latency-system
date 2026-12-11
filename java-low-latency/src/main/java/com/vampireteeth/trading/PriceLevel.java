@@ -1,6 +1,5 @@
 package com.vampireteeth.trading;
 
-import java.util.Arrays;
 
 /**
  * High-performance, zero-allocation PriceLevel tracking orders at a single price point.
@@ -9,7 +8,7 @@ import java.util.Arrays;
 public class PriceLevel {
 
     // Power of 2 buffer capacity for fast bitwise masking
-    private static final int CAPACITY = 2 << 10; // 1024
+    private static final int CAPACITY = 1 << 10; // 1024
     private static final int MASK = CAPACITY - 1;
 
     private long priceTicks;
@@ -37,9 +36,6 @@ public class PriceLevel {
     public void reset(long priceTicks) {
         this.priceTicks = priceTicks;
         this.totalVolume = 0L;
-        Arrays.fill(orderIds, 0L);
-        Arrays.fill(quantities, 0L);
-        Arrays.fill(clientIds, 0L);
         this.head = 0;
         this.tail = 0;
         this.count = 0;
