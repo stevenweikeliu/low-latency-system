@@ -1,6 +1,13 @@
 package com.vampireteeth.trading;
 
 public class OrderEvent {
+
+    static class ResultType {
+        static final int RESULT_SELF_TRADE_REJECTED = 0xFF;
+        static final int RESULT_PARTIAL_EXECUTED = 1;
+        static final int RESULT_FULLY_EXECUTED = 0;
+    }
+
     long orderId;
     long clientId;
     int symbolId;
@@ -9,6 +16,15 @@ public class OrderEvent {
     int side;          // 0 = BUY, 1 = SELL
     int action;        // 0 = NEW, 1 = CANCEL, 2 = REPLACE
     long seq;          // arrival sequence (time-priority tiebreaker)
+
+    // matching result data
+    int resultType = -1;
+    long restingOrderId;
+    long restingOrderClientId;
+    long filledQty;
+    long remainingQty;
+    long executedPriceTicks;
+    byte failureReason;
 
     public void reset() {
         orderId = 0;
@@ -19,6 +35,14 @@ public class OrderEvent {
         side = 0;
         action = 0;
         seq = 0;
+
+        resultType = -1;
+        restingOrderId = 0;
+        restingOrderClientId = 0;
+        filledQty = 0;
+        remainingQty = 0;
+        executedPriceTicks = 0;
+        failureReason = 0;
     }
 
     // Getters
@@ -52,6 +76,63 @@ public class OrderEvent {
 
     public long seq() {
         return seq;
+    }
+
+    public byte failureReason() {
+        return failureReason;
+    }
+
+    public long executedPriceTicks() {
+        return executedPriceTicks;
+    }
+
+    public long filledQty() {
+        return filledQty;
+    }
+
+    public long restingOrderId() {
+        return restingOrderId;
+    }
+
+    public int resultType() {
+        return resultType;
+    }
+
+    public long sellOrderId() {
+        return side == 0 /*is buy*/ ? restingOrderId : orderId;
+    }
+
+    public long buyOrderId() {
+        return side == 0 /*is buy*/ ? orderId : restingOrderId;
+    }
+
+    // State update functions: called in hot-path
+    public void setRejectedResult() {
+        this.resultType = ResultType.RESULT_SELF_TRADE_REJECTED;
+    }
+
+    public boolean isExecuted() {
+        return resultType == ResultType.RESULT_FULLY_EXECUTED ||
+                resultType == ResultType.RESULT_PARTIAL_EXECUTED;
+    }
+
+    public void setExecutionResult(long executedPriceTicks, long filledQty, long restingOrderId, long restingClientId) {
+        this.executedPriceTicks = executedPriceTicks;
+        this.restingOrderId = restingOrderId;
+        this.restingOrderClientId = restingClientId;
+
+        if (filledQty > quantity) {
+            filledQty = quantity;
+        }
+        if (filledQty == quantity) {
+            this.resultType = ResultType.RESULT_FULLY_EXECUTED;
+            this.filledQty = filledQty;
+            this.remainingQty = 0;
+        } else {
+            this.resultType = ResultType.RESULT_PARTIAL_EXECUTED;
+            this.filledQty = filledQty;
+            this.remainingQty = quantity - filledQty;
+        }
     }
 
 }

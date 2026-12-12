@@ -1,7 +1,12 @@
 package com.vampireteeth.trading;
 
-import com.lmax.disruptor.EventHandler;
-import org.openjdk.jmh.annotations.*;
+import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.Level;
+import org.openjdk.jmh.annotations.OperationsPerInvocation;
+import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.infra.Blackhole;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
@@ -24,20 +29,6 @@ import static com.vampireteeth.trading.OrderBook.ticks;
 // @Fork(value = 1, jvmArgs = {"-XX:+UseZGC", "-XX:+AlwaysPreTouch"})
 @State(Scope.Thread)
 public class MatchingEngineBenchmark {
-
-    class BlackholeTradeHandler implements EventHandler<TradeEvent> {
-
-        private final Blackhole bh;
-
-        public BlackholeTradeHandler(Blackhole bh) {
-            this.bh = bh;
-        }
-
-        @Override
-        public void onEvent(TradeEvent event, long seq, boolean eob) throws Exception {
-            bh.consume(event);
-        }
-    }
 
     private static final int BATCH_SIZE = 1_000_000;
     // Benchmark state variables (prevents constant folding by JIT)
@@ -70,7 +61,7 @@ public class MatchingEngineBenchmark {
         seq = 1000L;
 
         var ringBufferSize = 1 << (32 - Integer.numberOfLeadingZeros(BATCH_SIZE-1));
-            engine = new MatchingEngine(ringBufferSize, ringBufferSize, new BlackholeTradeHandler(bh));
+            engine = new MatchingEngine(ringBufferSize);
 
         for (int i = 0; i < BATCH_SIZE; i++) {
             int clientIdx = rand.nextInt() & (clientIds.length - 1);
@@ -115,15 +106,13 @@ public class MatchingEngineBenchmark {
 
     // Hotpath method being benchmarked
     private void runOrder(Blackhole bh) {
-        long start = System.nanoTime();
         for (int i = 0; i < BATCH_SIZE; i++) {
             int clientId = clientIds[clientIdIdxes[i]];
             int side = sides[sideIdxes[i]];
             int symbol = symbols[symbolsIdxes[i]];
-            engine.publishOrder(i, clientId, symbol, priceTicks[i], quantities[i], side, 0);  // SELL 100 @ 200.02
+            long r = engine.publishOrder(i, clientId, symbol, priceTicks[i], quantities[i], side, 0);  // SELL 100 @ 200.02
+            bh.consume(r);
         }
-        long elapsed = System.nanoTime() - start;
-        System.out.println("Raw Latency per order: " + (elapsed / (double)BATCH_SIZE));
     }
 
     /**

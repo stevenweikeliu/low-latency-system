@@ -13,12 +13,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MatchingEngineTest {
 
     private MatchingEngine engine;
-    private Queue<TradeEvent> trades;
+    private Queue<OrderEvent> trades;
 
     @BeforeEach
     void setUp() throws Exception {
         trades = new ArrayDeque<>();
-        engine = new MatchingEngine(1024, 1024 * 8, this::enqueue);
+        engine = new MatchingEngine(1024, this::enqueue);
         engine.setUpOrderBook(0, ticks(195.00))
                 .start();
     }
@@ -30,8 +30,10 @@ class MatchingEngineTest {
         }
     }
 
-    private void enqueue(TradeEvent event, long seq, boolean eob) {
-        trades.offer(event);
+    private void enqueue(OrderEvent event, long seq, boolean eob) {
+        if (event.isExecuted()) {
+            trades.offer(event);
+        }
     }
 
     private static void sleep(long ms) {
@@ -58,12 +60,32 @@ class MatchingEngineTest {
         engine.publishOrder(1, 100, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
         engine.publishOrder(2, 200, 0, ticks(201.02), 100, 0, 0);  // BUY 100 @ 201.02
         sleep(50);
-        assertThat(trades).anyMatch(it ->
-                it.symbolId() == 0 && it.priceTicks() == ticks(200.02)
-                        && it.sellOrderId() == 1 && it.buyOrderId() == 2);
+        assertThat(trades).isNotEmpty();
+        var trade = trades.peek();
+        assertThat(trade.symbolId()).isEqualTo(0);
+        assertThat(trade.executedPriceTicks()).isEqualTo(ticks(200.02));
+        assertThat(trade.sellOrderId()).isEqualTo(1);
+        assertThat(trade.buyOrderId()).isEqualTo(2);
         var book = engine.getBook(0);
         assertThat(book.bestAsk()).isEqualTo(Long.MIN_VALUE); // asks is empty
         assertThat(book.bestBid()).isEqualTo(Long.MAX_VALUE); // bids is empty
+    }
+
+    @Test
+    void shouldTradeAndBuyOrderWhenPatialExecuted() {
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
+        engine.publishOrder(2, 200, 0, ticks(201.02), 200, 0, 0);  // BUY 100 @ 201.02
+        sleep(50);
+        assertThat(trades).isNotEmpty();
+        var trade = trades.peek();
+        assertThat(trade.symbolId()).isEqualTo(0);
+        assertThat(trade.executedPriceTicks()).isEqualTo(ticks(200.02));
+        assertThat(trade.sellOrderId()).isEqualTo(1);
+        assertThat(trade.buyOrderId()).isEqualTo(2);
+        var book = engine.getBook(0);
+        assertThat(book.bestAsk()).isEqualTo(Long.MIN_VALUE); // asks is empty
+        assertThat(book.bestBid()).isEqualTo(ticks(201.02)); // bids is empty
+        assertThat(book.bestBidOrderQuantity()).isEqualTo(100); // bids is empty
     }
 
     @Test
@@ -82,11 +104,29 @@ class MatchingEngineTest {
         engine.publishOrder(1, 100, 0, ticks(201.02), 100, 0, 0);  // BUY 100 @ 199.98
         engine.publishOrder(2, 200, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
         sleep(50);
-        assertThat(trades).anyMatch(it ->
-                it.symbolId() == 0 && it.priceTicks() == ticks(201.02)
-                        && it.sellOrderId() == 2 && it.buyOrderId() == 1);
+        var trade = trades.peek();
+        assertThat(trade.symbolId()).isEqualTo(0);
+        assertThat(trade.executedPriceTicks()).isEqualTo(ticks(201.02));
+        assertThat(trade.sellOrderId()).isEqualTo(2);
+        assertThat(trade.buyOrderId()).isEqualTo(1);
         var book = engine.getBook(0);
         assertThat(book.bestAsk()).isEqualTo(Long.MIN_VALUE); // asks is empty
+        assertThat(book.bestBid()).isEqualTo(Long.MAX_VALUE); // bids is empty
+    }
+
+    @Test
+    void shouldTradeAndAddSellOrderWhenPartialExecuted() {
+        engine.publishOrder(1, 100, 0, ticks(201.02), 100, 0, 0);  // BUY 100 @ 199.98
+        engine.publishOrder(2, 200, 0, ticks(200.02), 150, 1, 0);  // SELL 100 @ 200.02
+        sleep(50);
+        var trade = trades.peek();
+        assertThat(trade.symbolId()).isEqualTo(0);
+        assertThat(trade.executedPriceTicks()).isEqualTo(ticks(201.02));
+        assertThat(trade.sellOrderId()).isEqualTo(2);
+        assertThat(trade.buyOrderId()).isEqualTo(1);
+        var book = engine.getBook(0);
+        assertThat(book.bestAsk()).isEqualTo(ticks(200.02)); // asks is empty
+        assertThat(book.bestAskOrderQuantity()).isEqualTo(50); // asks is empty
         assertThat(book.bestBid()).isEqualTo(Long.MAX_VALUE); // bids is empty
     }
 
