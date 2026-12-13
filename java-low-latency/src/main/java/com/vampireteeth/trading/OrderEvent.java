@@ -3,9 +3,12 @@ package com.vampireteeth.trading;
 public class OrderEvent {
 
     static class ResultType {
-        static final int RESULT_SELF_TRADE_REJECTED = 0xFF;
-        static final int RESULT_PARTIAL_EXECUTED = 1;
+        static final int RESULT_SELF_TRADE_REJECTED = 0xFFFFFFFF;
         static final int RESULT_FULLY_EXECUTED = 0;
+        static final int RESULT_PARTIAL_EXECUTED = 1;
+        static final int RESULT_NEW_ORDER = 2; // new order with no crossing
+        static final int RESULT_PRICE_REJECTED = 3; // price tick is not in the range
+        static final int RESULT_CANCELLED = 4;
     }
 
     long orderId;
@@ -22,6 +25,7 @@ public class OrderEvent {
     long restingOrderId;
     long restingOrderClientId;
     long filledQty;
+
     long remainingQty;
     long executedPriceTicks;
     byte failureReason;
@@ -106,9 +110,25 @@ public class OrderEvent {
         return side == 0 /*is buy*/ ? orderId : restingOrderId;
     }
 
+    public long remainingQty() {
+        return remainingQty;
+    }
+
+    public long restingOrderClientId() {
+        return restingOrderClientId;
+    }
+
     // State update functions: called in hot-path
-    public void setRejectedResult() {
+    public void setSelfTradeRejectedResult() {
         this.resultType = ResultType.RESULT_SELF_TRADE_REJECTED;
+    }
+
+    public void setPriceRejectedResult() {
+        this.resultType = ResultType.RESULT_PRICE_REJECTED;
+    }
+
+    public void setNewOrderResult() {
+        this.resultType = ResultType.RESULT_NEW_ORDER;
     }
 
     public boolean isExecuted() {
@@ -133,6 +153,10 @@ public class OrderEvent {
             this.filledQty = filledQty;
             this.remainingQty = quantity - filledQty;
         }
+    }
+
+    public void setCancelled() {
+        this.resultType = ResultType.RESULT_CANCELLED;
     }
 
 }

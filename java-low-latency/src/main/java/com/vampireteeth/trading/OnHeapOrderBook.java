@@ -137,6 +137,11 @@ public class OnHeapOrderBook implements OrderBook {
         order.quantity = quantity;
     }
 
+    @Override
+    public boolean priceRangeCheck(long price, int side) {
+        return true;
+    }
+
     // For testing / debugging
     public String toString() {
         StringBuilder sb = new StringBuilder();

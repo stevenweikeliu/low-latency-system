@@ -71,4 +71,6 @@ public interface OrderBook {
     void updateBestAsk(long quantity);
 
     void updateBestBid(long quantity);
+
+    boolean priceRangeCheck(long price, int side);
 }

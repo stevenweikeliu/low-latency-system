@@ -269,6 +269,12 @@ public class ZeroAllocationOrderBook implements OrderBook {
         }
     }
 
+    @Override
+    public boolean priceRangeCheck(long price, int side) {
+        var priceIndex = (int)price - minPriceTick;
+        return priceIndex >= 0 && priceIndex < BitSet3LevelIndexPriceBook.MAX_ALLOWED_INDEX;
+    }
+
     private PriceLevel getBestBidPriceLevel() {
         long best = bestBid();
         if (best == Long.MAX_VALUE) return null;
@@ -296,7 +302,7 @@ class BitSet3LevelIndexPriceBook {
     // Bids best
     static final int L0_IDX_LIMIT = 1 << 12; // 4096;
     static final int L1_IDX_LIMIT = 1 << 6; // 64;
-    private static final int MAX_ALLOWED_INDEX = L0_IDX_LIMIT * L1_IDX_LIMIT;
+    static final int MAX_ALLOWED_INDEX = L0_IDX_LIMIT * L1_IDX_LIMIT;
 
     private final long[] bidsL0 = new long[L0_IDX_LIMIT];
     private final long[] bidsL1 = new long[L1_IDX_LIMIT];

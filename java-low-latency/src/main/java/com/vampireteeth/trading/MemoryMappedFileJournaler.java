@@ -8,7 +8,7 @@ import java.nio.file.StandardOpenOption;
 
 import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 
-public final class OffHeapEventJournaler implements AutoCloseable {
+public final class MemoryMappedFileJournaler implements AutoCloseable {
 
     private static final int HEADER_SIZE = 4;
 
@@ -21,7 +21,7 @@ public final class OffHeapEventJournaler implements AutoCloseable {
     // Monotonically increasing write position (Single Writer)
     private long writeOffset = 0L;
 
-    public OffHeapEventJournaler(MemorySegment srcSegment, Path logFilePath, long maxFileSizeBytes) throws Exception {
+    public MemoryMappedFileJournaler(MemorySegment srcSegment, Path logFilePath, long maxFileSizeBytes) throws Exception {
         this.srcSegment = srcSegment;
         this.capacityBytes = maxFileSizeBytes;
 
@@ -46,16 +46,18 @@ public final class OffHeapEventJournaler implements AutoCloseable {
     }
 
     /**
-     * Core Method: Accept any Java 22 MemorySegment as source data.
+     * Core Method: copy the srcSegment as source data.
      * Works seamlessly for off-heap native memory, heap byte arrays, or mapped buffers.
      */
     public boolean appendMessage(int msgTypeId, long srcOffset, long length) {
         long unalignedRecordSize = HEADER_SIZE + length;
         // Enforce 8-byte cache-line alignment
+        // Align to the next multiple of 8: 28 -> 32, 15 -> 16, 3 -> 8
         long alignedRecordSize = (unalignedRecordSize + 7L) & ~7L;
 
         if (writeOffset + alignedRecordSize > capacityBytes) {
-            return false; // Journal full
+            // return false; // Journal full
+            writeOffset = 0L; // Overwriting the old messages
         }
 
         long currentPos = writeOffset;

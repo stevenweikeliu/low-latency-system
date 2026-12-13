@@ -1,13 +1,13 @@
 package com.vampireteeth.trading;
 
+import com.lmax.disruptor.BusySpinWaitStrategy;
 import com.lmax.disruptor.EventHandler;
 import com.lmax.disruptor.RingBuffer;
 import com.lmax.disruptor.dsl.Disruptor;
+import com.lmax.disruptor.dsl.ProducerType;
 import net.openhft.affinity.AffinityStrategies;
 import net.openhft.affinity.AffinityThreadFactory;
 import org.agrona.collections.Int2ObjectHashMap;
-
-import java.util.concurrent.atomic.AtomicLong;
 
 public class MatchingEngine {
 
@@ -16,11 +16,10 @@ public class MatchingEngine {
     private static final EventHandler<OrderEvent> NOOP_HANDLER = (event, sequence, endOfBatch) -> { /* no-op */};
 
     private final Int2ObjectHashMap<OrderBook> books = new Int2ObjectHashMap<>();
-    private final AtomicLong seqCounter = new AtomicLong(0);
     private final Disruptor<OrderEvent> orderDisruptor;
     private final RingBuffer<OrderEvent> orderRing;
-    //private final TradeLogger logger;
     private final RunningTracker running;
+    private final TradeLogger logger;
 
     private class OrderMatchingHandler implements EventHandler<OrderEvent> {
 
@@ -30,11 +29,41 @@ public class MatchingEngine {
         }
     }
 
+    private static class TradeLoggingHandler implements EventHandler<OrderEvent> {
+
+        private final TradeLogger logger;
+
+        private TradeLoggingHandler(TradeLogger logger) {
+            this.logger = logger;
+        }
+
+        @Override
+        public void onEvent(OrderEvent event, long sequence, boolean endOfBatch) throws Exception {
+            switch (event.resultType()) {
+                case OrderEvent.ResultType.RESULT_FULLY_EXECUTED -> {
+                    logger.logExecution(sequence, event.restingOrderId(), event.executedPriceTicks(), event.filledQty());
+                }
+                case OrderEvent.ResultType.RESULT_PARTIAL_EXECUTED -> {
+                    logger.logExecution(sequence, event.restingOrderId(), event.executedPriceTicks(), event.filledQty());
+                    logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
+                }
+                case OrderEvent.ResultType.RESULT_SELF_TRADE_REJECTED ->
+                    logger.logSelfTradeRejected(sequence, event.orderId(), event.restingOrderId(), event.restingOrderClientId());
+                case OrderEvent.ResultType.RESULT_PRICE_REJECTED, OrderEvent.ResultType.RESULT_CANCELLED -> {
+                    logger.logOrderCancelled(sequence, event.orderId(), event.failureReason());
+                }
+                case OrderEvent.ResultType.RESULT_NEW_ORDER -> {
+                    logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
+                }
+            }
+        }
+    }
+
     public MatchingEngine(int orderBufferSize) throws Exception {
         this(orderBufferSize, NOOP_HANDLER);
     }
 
-    public MatchingEngine(int orderBufferSize, EventHandler<OrderEvent> orderEventHandler) {
+    public MatchingEngine(int orderBufferSize, EventHandler<OrderEvent> orderEventHandler) throws Exception {
 
         // Automatically assigns each new Disruptor handler thread to a distinct physical core on the same CPU socket
         var multiCoreThreadFactory = new AffinityThreadFactory(
@@ -47,19 +76,18 @@ public class MatchingEngine {
         Disruptor<OrderEvent> orderDisruptor = new Disruptor<>(
                 OrderEvent::new,
                 orderBufferSize,
-                multiCoreThreadFactory
+                multiCoreThreadFactory,
+                ProducerType.SINGLE,
+                new BusySpinWaitStrategy()
         );
         this.orderDisruptor = orderDisruptor;
-        var eventHandlerGroup = orderDisruptor
-                .handleEventsWith(new OrderMatchingHandler());
-        if (orderEventHandler != NOOP_HANDLER) {
-            eventHandlerGroup.then(orderEventHandler);
-        }
+        logger = new ZeroAllocationTradeLogger(multiCoreThreadFactory);
+        orderDisruptor
+                .handleEventsWith(new OrderMatchingHandler())
+                .then(new TradeLoggingHandler(logger), orderEventHandler);
 
         this.orderRing = orderDisruptor.getRingBuffer();
         this.running = new RunningTrackerWithVarHandle();
-        // logging thread
-        // this.logger = new ZeroAllocationTradeLogger();
     }
 
     public MatchingEngine setUpOrderBook(int symbolId, long minPriceTick) {
@@ -74,13 +102,13 @@ public class MatchingEngine {
     }
 
     public void start() {
+        this.logger.start();
         this.orderDisruptor.start();
-        this.running.setRunning(true);
     }
 
     public void shutDown() {
         this.orderDisruptor.shutdown();
-        this.running.setRunning(false);
+        this.logger.shutDown();
     }
 
     // ─── Called by the matching thread ONLY ───────────────────────────
@@ -98,6 +126,7 @@ public class MatchingEngine {
                 break;
             case 1: // CANCEL
                 // TODO: remove from book by orderId
+                event.setCancelled();
                 // logger.logOrderCancelled(System.nanoTime(), event.orderId, 0);
                 break;
             case 2: // REPLACE
@@ -114,6 +143,11 @@ public class MatchingEngine {
         int side = event.side();
         int symbolId = event.symbolId();
 
+        if (!book.priceRangeCheck(event.priceTicks(), event.side())) {
+            event.setPriceRejectedResult();
+            return;
+        }
+        event.setNewOrderResult();
         if (side == 0) {
             // BUY: walk the ASK side
             handleBuy(book, remaining, price, clientId, orderId, symbolId, event);
@@ -135,7 +169,7 @@ public class MatchingEngine {
 
             // Self-trade check
             if (bestAskClientId == clientId) {
-                event.setRejectedResult();
+                event.setSelfTradeRejectedResult();
                 // logger.logSelfTradeRejected(System.nanoTime(), orderId, bestAskOrderId, clientId);
                 break;
             }
@@ -157,7 +191,7 @@ public class MatchingEngine {
         // Residual rests on the bid side
         if (remaining > 0) {
             try {
-                book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 0);
+                book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), 0);
                 // logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
             } catch (RuntimeException e) {
                 // TODO need to log properly as orderRejected
@@ -176,7 +210,7 @@ public class MatchingEngine {
             if (bestBidClientId < 0) break;
 
             if (bestBidClientId == clientId) {
-                event.setRejectedResult();
+                event.setSelfTradeRejectedResult();
                 // logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, bestBidClientId, clientId);
                 break;
             }
@@ -198,7 +232,7 @@ public class MatchingEngine {
         if (remaining > 0) {
 
             try {
-                book.insertNewOrder(orderId, clientId, price, remaining, seqCounter.incrementAndGet(), 1);
+                book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), 1);
                 // logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
             } catch (RuntimeException e) {
                 // TODO need to log properly as orderRejected
