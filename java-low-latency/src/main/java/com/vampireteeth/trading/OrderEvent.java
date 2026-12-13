@@ -146,15 +146,11 @@ public class OrderEvent {
         if (filledQty > quantity) {
             filledQty = quantity;
         }
-        if (filledQty == quantity) {
-            this.resultType[idx] = ResultType.RESULT_FULLY_EXECUTED;
-            this.filledQty[idx] = filledQty;
-            this.remainingQty = 0;
-        } else {
-            this.resultType[idx] = ResultType.RESULT_PARTIAL_EXECUTED;
-            this.filledQty[idx] = filledQty;
-            this.remainingQty = quantity - filledQty;
-        }
+
+        var isFull = filledQty == quantity;
+        this.resultType[idx] = isFull ? ResultType.RESULT_FULLY_EXECUTED : ResultType.RESULT_PARTIAL_EXECUTED;
+        this.filledQty[idx] = filledQty;
+        this.remainingQty = quantity - filledQty;
     }
 
     public void setCancelled() {

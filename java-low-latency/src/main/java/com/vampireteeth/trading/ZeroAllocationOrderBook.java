@@ -17,9 +17,6 @@ public class ZeroAllocationOrderBook implements OrderBook {
     // Ask side: natural order (lowest price = best)
     private final Long2LongHashMap asks = new Long2LongHashMap(MAX_PRICE_LEVELS, 0.6f, -1);
 
-    // --- 2. Sorted Flat Primitive Arrays for Top-of-Book Iteration ---
-    private final long[] bidPrices = new long[MAX_PRICE_LEVELS];
-    private final long[] askPrices = new long[MAX_PRICE_LEVELS];
     private final long minPriceTick;
     private final BitSet3LevelIndexPriceBook priceBook; // 64 * 64 * 64 priceTick indexes
 
