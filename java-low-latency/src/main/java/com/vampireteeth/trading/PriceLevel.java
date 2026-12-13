@@ -8,7 +8,7 @@ package com.vampireteeth.trading;
 public class PriceLevel {
 
     // Power of 2 buffer capacity for fast bitwise masking
-    private static final int CAPACITY = 1 << 10; // 1024
+    private static final int CAPACITY = 1 << 9; // 512
     private static final int MASK = CAPACITY - 1;
 
     private long priceTicks;
@@ -18,7 +18,6 @@ public class PriceLevel {
     private final long[] orderIds = new long[CAPACITY];
     private final long[] quantities = new long[CAPACITY];
     private final long[] clientIds = new long[CAPACITY];
-
 
     // Ring buffer head and tail pointers
     private int head = 0;

@@ -32,8 +32,6 @@ public class ZeroAllocationOrderBook implements OrderBook {
 
     public ZeroAllocationOrderBook(long minPriceTick) {
         this.minPriceTick = minPriceTick;
-        Arrays.fill(bidPrices, Integer.MAX_VALUE);
-        Arrays.fill(askPrices, Integer.MAX_VALUE);
         this.priceBook = new BitSet3LevelIndexPriceBook();
         for (int i = 0; i < levelPool.length; i++) {
             levelPool[i] = new PriceLevel();
@@ -44,13 +42,13 @@ public class ZeroAllocationOrderBook implements OrderBook {
     @Override
     public long bestBid() {
         // return bidLevelCount == 0 ? Long.MAX_VALUE: bidPrices[bidLevelCount-1];
-        return bidLevelCount == 0 ? Long.MAX_VALUE: this.priceBook.bestBid() + minPriceTick;
+        return bidLevelCount == 0 ? Long.MIN_VALUE: this.priceBook.bestBid() + minPriceTick;
     }
 
     @Override
     public long bestAsk() {
         // return askLevelCount == 0 ? Long.MIN_VALUE : askPrices[0];
-        return askLevelCount == 0 ? Long.MIN_VALUE : this.priceBook.bestAsk() + minPriceTick;
+        return askLevelCount == 0 ? Long.MAX_VALUE: this.priceBook.bestAsk() + minPriceTick;
     }
 
     @Override
@@ -131,50 +129,6 @@ public class ZeroAllocationOrderBook implements OrderBook {
     private void releasePriceLevelIdx(int idx) {
         levelPool[idx].reset(0);
         levelIdxQueue.offerInt(idx);
-    }
-
-    private int linearSearchPosInSortedPrices(long[] prices, int count, long price) {
-        int pos = 0;
-        while (pos < count && prices[pos] < price) {
-            pos++;
-        }
-        return pos;
-    }
-
-    private int binarySearchPosInSortedPrices(long[] prices, int count, long price) {
-        int r = Arrays.binarySearch(prices, 0, count, price);
-        if (r < 0) {
-            return -(r + 1); // returns the insertion point for the new price
-        }
-        return r; // r >= 0, meaning the price is already in the price
-    }
-
-    private void putInPricesAsSorted(long[] prices, int count, long price) {
-        int pos = binarySearchPosInSortedPrices(prices, count, price);
-        if (prices[pos] == price) {
-            // price is already there, no need to put in
-            return;
-        }
-        // Found a slot
-        if (pos < count - 1) {
-            System.arraycopy(prices, pos, prices, pos + 1, count - 1 - pos);
-        }
-        prices[pos] = price;
-    }
-
-    private void removeFromPrices(long[] prices, int count, long price) {
-        int pos = binarySearchPosInSortedPrices(prices, count, price);
-        if (prices[pos] != price) {
-            // price is not in the prices, no need to remove
-            return;
-        }
-        // Found a slot
-        if (pos < count - 1) {
-            System.arraycopy(prices, pos + 1, prices, pos, count - 1 - pos);
-        }
-        if (pos == count - 1) {
-            prices[pos] = -1;
-        }
     }
 
     @Override

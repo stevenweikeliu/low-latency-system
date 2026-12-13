@@ -39,21 +39,23 @@ public class MatchingEngine {
 
         @Override
         public void onEvent(OrderEvent event, long sequence, boolean endOfBatch) throws Exception {
-            switch (event.resultType()) {
-                case OrderEvent.ResultType.RESULT_FULLY_EXECUTED -> {
-                    logger.logExecution(sequence, event.restingOrderId(), event.executedPriceTicks(), event.filledQty());
-                }
-                case OrderEvent.ResultType.RESULT_PARTIAL_EXECUTED -> {
-                    logger.logExecution(sequence, event.restingOrderId(), event.executedPriceTicks(), event.filledQty());
-                    logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
-                }
-                case OrderEvent.ResultType.RESULT_SELF_TRADE_REJECTED ->
-                    logger.logSelfTradeRejected(sequence, event.orderId(), event.restingOrderId(), event.restingOrderClientId());
-                case OrderEvent.ResultType.RESULT_PRICE_REJECTED, OrderEvent.ResultType.RESULT_CANCELLED -> {
-                    logger.logOrderCancelled(sequence, event.orderId(), event.failureReason());
-                }
-                case OrderEvent.ResultType.RESULT_NEW_ORDER -> {
-                    logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
+            for (int i = 0; i < event.resultCount(); i++) {
+                switch (event.resultType()[i]) {
+                    case OrderEvent.ResultType.RESULT_FULLY_EXECUTED -> {
+                        logger.logExecution(sequence, event.restingOrderId()[i], event.executedPriceTicks()[i], event.filledQty()[i]);
+                    }
+                    case OrderEvent.ResultType.RESULT_PARTIAL_EXECUTED -> {
+                        logger.logExecution(sequence, event.restingOrderId()[i], event.executedPriceTicks()[i], event.filledQty()[i]);
+                        logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
+                    }
+                    case OrderEvent.ResultType.RESULT_SELF_TRADE_CANCELED ->
+                            logger.logSelfTradeRejected(sequence, event.orderId(), event.restingOrderId()[i], event.restingOrderClientId()[i]);
+                    case OrderEvent.ResultType.RESULT_PRICE_REJECTED, OrderEvent.ResultType.RESULT_CANCELLED -> {
+                        logger.logOrderCancelled(sequence, event.orderId(), event.failureReason()[i]);
+                    }
+                    case OrderEvent.ResultType.RESULT_NEW_ORDER -> {
+                        logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
+                    }
                 }
             }
         }
@@ -127,6 +129,7 @@ public class MatchingEngine {
             case 1: // CANCEL
                 // TODO: remove from book by orderId
                 event.setCancelled();
+                event.incResultCount();
                 // logger.logOrderCancelled(System.nanoTime(), event.orderId, 0);
                 break;
             case 2: // REPLACE
@@ -145,9 +148,9 @@ public class MatchingEngine {
 
         if (!book.priceRangeCheck(event.priceTicks(), event.side())) {
             event.setPriceRejectedResult();
+            event.incResultCount();
             return;
         }
-        event.setNewOrderResult();
         if (side == 0) {
             // BUY: walk the ASK side
             handleBuy(book, remaining, price, clientId, orderId, symbolId, event);
@@ -170,6 +173,7 @@ public class MatchingEngine {
             // Self-trade check
             if (bestAskClientId == clientId) {
                 event.setSelfTradeRejectedResult();
+                event.incResultCount();
                 // logger.logSelfTradeRejected(System.nanoTime(), orderId, bestAskOrderId, clientId);
                 break;
             }
@@ -179,6 +183,7 @@ public class MatchingEngine {
             var balanceQty = bestAskQuantity - fillQty;
             book.updateBestAsk(balanceQty);
             event.setExecutionResult(bestAskPriceTicks, fillQty, bestAskOrderId, bestAskClientId);
+            event.incResultCount();
             // logger.logExecution(System.nanoTime(), bestAskOrderId, bestAskPriceTicks, fillQty);
             if (balanceQty == 0) {
                 bestAsk = book.bestAsk();
@@ -189,9 +194,11 @@ public class MatchingEngine {
             }
         }
         // Residual rests on the bid side
-        if (remaining > 0) {
+        if (remaining > 0 && !event.isCancelled()) {
             try {
                 book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), 0);
+                event.setNewOrderResult();
+                event.incResultCount();
                 // logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
             } catch (RuntimeException e) {
                 // TODO need to log properly as orderRejected
@@ -206,11 +213,13 @@ public class MatchingEngine {
         var bestBidOrderId = book.bestBidOrderId();
         var bestBidQuantity = book.bestBidOrderQuantity();
         var bestBidPriceTicks = book.bestBidPriceTicks();
+
         while (remaining > 0 && bestBid >= price) {
             if (bestBidClientId < 0) break;
 
             if (bestBidClientId == clientId) {
                 event.setSelfTradeRejectedResult();
+                event.incResultCount();
                 // logger.logSelfTradeRejected(System.currentTimeMillis(), orderId, bestBidClientId, clientId);
                 break;
             }
@@ -220,6 +229,7 @@ public class MatchingEngine {
             var balanceQty = bestBidQuantity - fillQty;
             book.updateBestBid(bestBidQuantity - fillQty);
             event.setExecutionResult(bestBidPriceTicks, fillQty, bestBidOrderId, bestBidClientId);
+            event.incResultCount();
             // logger.logExecution(System.nanoTime(), bestBidOrderId, bestBidPriceTicks, fillQty);
             if (balanceQty == 0) {
                 bestBid = book.bestBid();
@@ -229,10 +239,12 @@ public class MatchingEngine {
                 bestBidPriceTicks = book.bestBidPriceTicks();
             }
         }
-        if (remaining > 0) {
+        if (remaining > 0 && !event.isCancelled()) {
 
             try {
                 book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), 1);
+                event.setNewOrderResult();
+                event.incResultCount();
                 // logger.logOrderNew(System.nanoTime(), orderId, price, remaining);
             } catch (RuntimeException e) {
                 // TODO need to log properly as orderRejected

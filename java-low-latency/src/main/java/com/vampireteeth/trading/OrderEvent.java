@@ -3,7 +3,7 @@ package com.vampireteeth.trading;
 public class OrderEvent {
 
     static class ResultType {
-        static final int RESULT_SELF_TRADE_REJECTED = 0xFFFFFFFF;
+        static final int RESULT_SELF_TRADE_CANCELED = 0xFFFFFFFF;
         static final int RESULT_FULLY_EXECUTED = 0;
         static final int RESULT_PARTIAL_EXECUTED = 1;
         static final int RESULT_NEW_ORDER = 2; // new order with no crossing
@@ -21,14 +21,16 @@ public class OrderEvent {
     long seq;          // arrival sequence (time-priority tiebreaker)
 
     // matching result data
-    int resultType = -1;
-    long restingOrderId;
-    long restingOrderClientId;
-    long filledQty;
+    private static final int MAX_RESULT_COUNT = 16;
+    int resultCount = 0;
+    int[] resultType = new int[MAX_RESULT_COUNT];
+    long[] restingOrderId = new long[MAX_RESULT_COUNT];
+    long[] restingOrderClientId = new long[MAX_RESULT_COUNT];
+    long[] filledQty = new long[MAX_RESULT_COUNT];
+    long[] executedPriceTicks = new long[MAX_RESULT_COUNT];
+    byte[] failureReason = new byte[MAX_RESULT_COUNT];
 
     long remainingQty;
-    long executedPriceTicks;
-    byte failureReason;
 
     public void reset() {
         orderId = 0;
@@ -40,13 +42,8 @@ public class OrderEvent {
         action = 0;
         seq = 0;
 
-        resultType = -1;
-        restingOrderId = 0;
-        restingOrderClientId = 0;
-        filledQty = 0;
+        resultCount = 0;
         remainingQty = 0;
-        executedPriceTicks = 0;
-        failureReason = 0;
     }
 
     // Getters
@@ -82,81 +79,105 @@ public class OrderEvent {
         return seq;
     }
 
-    public byte failureReason() {
+    public int resultCount() {
+        return resultCount;
+    }
+
+    public byte[] failureReason() {
         return failureReason;
     }
 
-    public long executedPriceTicks() {
+    public long[] executedPriceTicks() {
         return executedPriceTicks;
     }
 
-    public long filledQty() {
+    public long[] filledQty() {
         return filledQty;
     }
 
-    public long restingOrderId() {
+    public long[] restingOrderId() {
         return restingOrderId;
     }
 
-    public int resultType() {
+    public int[] resultType() {
         return resultType;
     }
 
-    public long sellOrderId() {
-        return side == 0 /*is buy*/ ? restingOrderId : orderId;
+    public long sellOrderId(int i) {
+        if (resultCount == 0 || i >= resultCount) return 0;
+        return side == 0 /*is buy*/ ? restingOrderId[i] : orderId;
     }
 
-    public long buyOrderId() {
-        return side == 0 /*is buy*/ ? orderId : restingOrderId;
+    public long buyOrderId(int i) {
+        if (resultCount == 0 || i >= resultCount) return 0;
+        return side == 0 /*is buy*/ ? orderId : restingOrderId[i];
     }
 
     public long remainingQty() {
         return remainingQty;
     }
 
-    public long restingOrderClientId() {
+    public long[] restingOrderClientId() {
         return restingOrderClientId;
     }
 
     // State update functions: called in hot-path
     public void setSelfTradeRejectedResult() {
-        this.resultType = ResultType.RESULT_SELF_TRADE_REJECTED;
+        var idx = resultCount;
+        this.resultType[idx] = ResultType.RESULT_SELF_TRADE_CANCELED;
     }
 
     public void setPriceRejectedResult() {
-        this.resultType = ResultType.RESULT_PRICE_REJECTED;
+        var idx = resultCount;
+        this.resultType[idx] = ResultType.RESULT_PRICE_REJECTED;
     }
 
     public void setNewOrderResult() {
-        this.resultType = ResultType.RESULT_NEW_ORDER;
-    }
-
-    public boolean isExecuted() {
-        return resultType == ResultType.RESULT_FULLY_EXECUTED ||
-                resultType == ResultType.RESULT_PARTIAL_EXECUTED;
+        var idx = resultCount;
+        this.resultType[idx] = ResultType.RESULT_NEW_ORDER;
     }
 
     public void setExecutionResult(long executedPriceTicks, long filledQty, long restingOrderId, long restingClientId) {
-        this.executedPriceTicks = executedPriceTicks;
-        this.restingOrderId = restingOrderId;
-        this.restingOrderClientId = restingClientId;
+        int idx = resultCount;
+        this.executedPriceTicks[idx] = executedPriceTicks;
+        this.restingOrderId[idx] = restingOrderId;
+        this.restingOrderClientId[idx] = restingClientId;
 
         if (filledQty > quantity) {
             filledQty = quantity;
         }
         if (filledQty == quantity) {
-            this.resultType = ResultType.RESULT_FULLY_EXECUTED;
-            this.filledQty = filledQty;
+            this.resultType[idx] = ResultType.RESULT_FULLY_EXECUTED;
+            this.filledQty[idx] = filledQty;
             this.remainingQty = 0;
         } else {
-            this.resultType = ResultType.RESULT_PARTIAL_EXECUTED;
-            this.filledQty = filledQty;
+            this.resultType[idx] = ResultType.RESULT_PARTIAL_EXECUTED;
+            this.filledQty[idx] = filledQty;
             this.remainingQty = quantity - filledQty;
         }
     }
 
     public void setCancelled() {
-        this.resultType = ResultType.RESULT_CANCELLED;
+        var idx = resultCount;
+        this.resultType[idx] = ResultType.RESULT_CANCELLED;
+    }
+
+    public void incResultCount() {
+        if (resultCount >= MAX_RESULT_COUNT) {
+            return;
+        }
+        resultCount++;
+    }
+
+    public boolean isCancelled() {
+        if (resultCount == 0) {
+            return false;
+        }
+        var last = resultCount-1;
+        return switch (resultType[last]) {
+            case ResultType.RESULT_CANCELLED, ResultType.RESULT_SELF_TRADE_CANCELED -> true;
+            default -> false;
+        };
     }
 
 }
