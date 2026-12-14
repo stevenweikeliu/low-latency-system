@@ -32,7 +32,7 @@ class MatchingEngineTest {
 
     private void enqueue(OrderEvent event, long seq, boolean eob) {
         for (int i = 0; i < event.resultCount(); i++) {
-            if (event.filledQty()[i] > 0) {
+            if (event.filledQty(i) > 0) {
                 trades.offer(event);
             }
         }
@@ -65,7 +65,7 @@ class MatchingEngineTest {
         assertThat(trades).isNotEmpty();
         var trade = trades.peek();
         assertThat(trade.symbolId()).isEqualTo(0);
-        assertThat(trade.executedPriceTicks()[0]).isEqualTo(ticks(200.02));
+        assertThat(trade.executedPriceTicks(0)).isEqualTo(ticks(200.02));
         assertThat(trade.sellOrderId(0)).isEqualTo(1);
         assertThat(trade.buyOrderId(0)).isEqualTo(2);
         var book = engine.getBook(0);
@@ -81,7 +81,7 @@ class MatchingEngineTest {
         assertThat(trades).isNotEmpty();
         var trade = trades.peek();
         assertThat(trade.symbolId()).isEqualTo(0);
-        assertThat(trade.executedPriceTicks()[0]).isEqualTo(ticks(200.02));
+        assertThat(trade.executedPriceTicks(0)).isEqualTo(ticks(200.02));
         assertThat(trade.sellOrderId(0)).isEqualTo(1);
         assertThat(trade.buyOrderId(0)).isEqualTo(2);
         var book = engine.getBook(0);
@@ -109,7 +109,7 @@ class MatchingEngineTest {
         var trade = trades.peek();
         assertThat(trade).isNotNull();
         assertThat(trade.symbolId()).isEqualTo(0);
-        assertThat(trade.executedPriceTicks()[0]).isEqualTo(ticks(201.02));
+        assertThat(trade.executedPriceTicks(0)).isEqualTo(ticks(201.02));
         assertThat(trade.sellOrderId(0)).isEqualTo(2);
         assertThat(trade.buyOrderId(0)).isEqualTo(1);
         var book = engine.getBook(0);
@@ -125,7 +125,7 @@ class MatchingEngineTest {
         var trade = trades.peek();
         assertThat(trade).isNotNull();
         assertThat(trade.symbolId()).isEqualTo(0);
-        assertThat(trade.executedPriceTicks()[0]).isEqualTo(ticks(201.02));
+        assertThat(trade.executedPriceTicks(0)).isEqualTo(ticks(201.02));
         assertThat(trade.sellOrderId(0)).isEqualTo(2);
         assertThat(trade.buyOrderId(0)).isEqualTo(1);
         var book = engine.getBook(0);
@@ -154,10 +154,10 @@ class MatchingEngineTest {
         var trade = trades.peek();
         assertThat(trade).isNotNull();
         assertThat(trade.symbolId()).isEqualTo(0);
-        assertThat(trade.executedPriceTicks()[0]).isEqualTo(ticks(199.92));
+        assertThat(trade.executedPriceTicks(0)).isEqualTo(ticks(199.92));
         assertThat(trade.sellOrderId(0)).isEqualTo(1);
         assertThat(trade.buyOrderId(0)).isEqualTo(3);
-        assertThat(trade.filledQty()[0]).isEqualTo(100);
+        assertThat(trade.filledQty(0)).isEqualTo(100);
         var book = engine.getBook(0);
         assertThat(book.bestAsk()).isEqualTo(ticks(199.98));
         assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);

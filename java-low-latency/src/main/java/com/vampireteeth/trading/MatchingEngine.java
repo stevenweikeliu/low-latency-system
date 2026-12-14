@@ -40,18 +40,18 @@ public class MatchingEngine {
         @Override
         public void onEvent(OrderEvent event, long sequence, boolean endOfBatch) throws Exception {
             for (int i = 0; i < event.resultCount(); i++) {
-                switch (event.resultType()[i]) {
+                switch (event.resultType(i)) {
                     case OrderEvent.ResultType.RESULT_FULLY_EXECUTED -> {
-                        logger.logExecution(sequence, event.restingOrderId()[i], event.executedPriceTicks()[i], event.filledQty()[i]);
+                        logger.logExecution(sequence, event.restingOrderId(i), event.executedPriceTicks(i), event.filledQty(i));
                     }
                     case OrderEvent.ResultType.RESULT_PARTIAL_EXECUTED -> {
-                        logger.logExecution(sequence, event.restingOrderId()[i], event.executedPriceTicks()[i], event.filledQty()[i]);
+                        logger.logExecution(sequence, event.restingOrderId(i), event.executedPriceTicks(i), event.filledQty(i));
                         logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
                     }
                     case OrderEvent.ResultType.RESULT_SELF_TRADE_CANCELED ->
-                            logger.logSelfTradeRejected(sequence, event.orderId(), event.restingOrderId()[i], event.restingOrderClientId()[i]);
+                            logger.logSelfTradeRejected(sequence, event.orderId(), event.restingOrderId(i), event.restingOrderClientId(i));
                     case OrderEvent.ResultType.RESULT_PRICE_REJECTED, OrderEvent.ResultType.RESULT_CANCELLED -> {
-                        logger.logOrderCancelled(sequence, event.orderId(), event.failureReason()[i]);
+                        logger.logOrderCancelled(sequence, event.orderId(), event.failureReason(i));
                     }
                     case OrderEvent.ResultType.RESULT_NEW_ORDER -> {
                         logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());

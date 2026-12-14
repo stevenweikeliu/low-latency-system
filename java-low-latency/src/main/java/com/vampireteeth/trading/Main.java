@@ -5,8 +5,11 @@ public class Main {
     public static void main() throws Exception {
 
         MatchingEngine engine = new MatchingEngine(1024,
-                (event, seq, eob) ->
-                        System.out.println("[order result] " + event.resultType()))
+                (event, seq, eob) -> {
+                    for (int i = 0; i < event.resultCount(); i++) {
+                        System.out.println("[order result] " + event.resultType(i));
+                    }
+                })
                 .setUpOrderBook(0, OrderBook.ticks(190.00))
                 ;
 
