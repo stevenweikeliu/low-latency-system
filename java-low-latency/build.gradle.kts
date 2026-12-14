@@ -53,6 +53,16 @@ jmh {
         "--add-exports=java.base/sun.misc=ALL-UNNAMED"
     ))
 	profilers.set(listOf("gc", "stack", "jfr:dir=build/reports/jmh/jfr")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
+	// Run a subset instead of every benchmark:
+	//   ./gradlew jmh -PjmhInclude=PriceLevelBenchmark
+	//   ./gradlew jmh -PjmhInclude=PriceLevelBenchmark.peekHeadOrderId
+	//   ./gradlew jmh -PjmhInclude='PriceLevelBenchmark.(addOrder|removeHead)'
+	// Comma-separate to select several; values are JMH regexes on the fully qualified name.
+	includes.set(
+		providers.gradleProperty("jmhInclude")
+			.map { it.split(',').map(String::trim).filter(String::isNotEmpty) }
+			.orElse(emptyList())
+	)
 }
 
 // task to run the benchmark via command line

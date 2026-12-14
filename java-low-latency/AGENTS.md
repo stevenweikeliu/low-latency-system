@@ -1,331 +1,303 @@
-```markdown
 # Matching Engine — Agent Guide
 
-## Project
+## What this is
 
-A single-threaded, price-time priority order matching engine built on:
-- **Disruptor** (LMAX) — lock-free ring buffer for intra-process event flow
-- **Agrona** — off-heap buffers (used later for WAL / book migration)
-- **Java 25**, Gradle (Kotlin DSL), Shadow plugin for fat JAR
+A single-JVM, single-threaded, price-time priority order matching engine written for latency
+work, not for features.
 
-No Spring. No gRPC. No Kafka. This is a single JVM, single-thread hot path.
+- **Disruptor** (LMAX 4.0.0): the one ingress ring buffer. No other Disruptor.
+- **Agrona** (2.6.1): off-heap `OneToOneRingBuffer` for the trade log, `Int2ObjectHashMap`,
+  `Long2LongHashMap`, `IntArrayQueue`.
+- **Java 25**: `java.lang.foreign.MemorySegment` / `Arena` for off-heap order storage and the
+  memory-mapped journal.
+- **net.openhft:affinity**: handler threads are pinned to distinct cores on one socket.
+- Gradle (Kotlin DSL) + Shadow plugin for a fat JAR; JMH plugin for `src/jmh`.
+
+No Spring, no gRPC, no Kafka. One ring in, one thread matches, side effects go out through a
+non-blocking Agrona ring buffer plus an `EventHandler` hook.
 
 ---
 
-## Build & Run
+## Build, run, test, benchmark
 
 ```bash
 ./gradlew shadowJar
 java -cp build/libs/matching-engine-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.Main
+
+./gradlew test          # JUnit 5 + AssertJ
+./gradlew jmh           # all *Benchmark classes (AverageTime + SampleTime, ZGC, gc profile)
 ```
 
-Tests:
-```bash
-./gradlew test
-```
+Build notes:
+
+- Tests and every `JavaExec` task automatically get the Agrona `--add-opens/--add-exports`
+  flags from `build.gradle.kts`. Don't remove them; `UnsafeBuffer` / affinity need them.
+- `Main.main()` takes **no arguments**. It publishes four sample orders, prints the result
+  lines from the event handler plus `engine.getBook(0)` (which has no useful `toString`), and
+  blocks on `System.in.read()`.
+- `src/main/resources/application.properties` is a leftover (`spring.application.name`); nothing
+  reads it.
 
 ---
 
-## Trading Terminology
-
-### Order Book
-
-Two sides:
-- **Bids** (buy orders): "I will *buy* at this price or better." Sorted descending (highest = best).
-- **Asks** (sell orders): "I will *sell* at this price or better." Sorted ascending (lowest = best).
-
-Each side is a map: `price → FIFO queue of orders`.
+## Architecture (what the code actually does)
 
 ```
-BIDS (descending)              ASKS (ascending)
-─────────────────────          ─────────────────────
-199.98  [A(100), B(50)]      200.01  [C(60), D(40)]
-199.97  [E(200)]             200.02  [F(150)]
-```
-
-- **Best bid** = highest price on bid side
-- **Best ask** = lowest price on ask side
-- **Spread** = best ask − best bid
-- **Mid-price** = (best bid + best ask) / 2 (display only, never a trade price)
-
-### Price-Time Priority
-
-Two rules, applied in order:
-1. **Price priority**: better price fills first, regardless of arrival time.
-2. **Time priority**: at the same price, FIFO (oldest order fills first).
-
-### Limit Price Semantics
-
-A limit price is a **bound**, not a target:
-- BUY limit 200.05 means "I will not pay *more than* 200.05" — you may fill at 200.01, 200.02, etc.
-- SELL limit 199.97 means "I will not sell for *less than* 199.97" — you may fill at 199.98, 200.01, etc.
-
-### Crossing & Execution
-
-A **trade occurs** when a new order's price crosses the opposite side:
-- BUY at price P crosses if P ≥ best ask
-- SELL at price P crosses if P ≤ best bid
-
-If it doesn't cross, the order **rests** on the book (joins the queue at its price level).
-
-### Trade (Execution) Price
-
-**Always the resting order's price**, never the aggressor's.
-
-Example: resting BUY 100 @ 190.00, incoming SELL 40 @ 185.00 → trade executes at **190.00**.
-
-Rationale: rewards the liquidity provider. The person who posted the order gets their price; the aggressor gets filled at that posted price.
-
-### Market Maker & Spread
-
-A **market maker** posts both a bid and an ask simultaneously. They earn the spread when both sides fill:
-
-```
-MM posts: BID 199.98 / ASK 200.02
-Alice sells to MM at 199.98 (MM is now long 100 shares)
-Bob buys from MM at 200.02 (MM is now flat)
-MM profit = (200.02 − 199.98) × 100 = $400
-```
-
-The spread is compensation for **inventory risk** (the price might move between the buy and the sell). The exchange does *not* capture the spread — it charges transaction fees, market data subscriptions, and colocation.
-
-### Adverse Selection
-
-The MM's main risk: an informed trader hits their quote just before a price move. The MM's $0.04 spread is dwarfed by a $5.00 adverse move. This is why MMs widen spreads or pull quotes during volatility.
-
----
-
-## Matching Algorithm (Pseudocode)
-
-```
-onNewOrder(order):
-    if order.side == BUY:
-        while order.remaining > 0 AND bestAsk <= order.price:
-            resting = pollFromAsks()          // FIFO at best price level
-            if resting.clientId == order.clientId:
-                reject (self-trade); break
-            fillQty = min(order.remaining, resting.quantity)
-            emitTrade(order.id, resting.id, resting.price, fillQty)
-            order.remaining -= fillQty
-            resting.quantity -= fillQty
-            if resting.quantity > 0: re-insert resting
-        if order.remaining > 0:
-            rest on bid side at order.price
-
-    if order.side == SELL: (symmetric — walk bid side)
-```
-
-### Edge Cases
-
-| Case | Handling |
-|---|---|
-| Partial fill, residual doesn't cross further | Residual rests at aggressor's limit price |
-| Market order (no limit) | Walks entire opposite side; leftover is cancelled |
-| Self-trade (same client both sides) | Reject aggressor (or cancel one side — pick a rule) |
-| Cancel | Remove from queue by orderId |
-| Replace (amend) | Cancel + re-insert. Loses time priority. |
-| Same-timestamp tiebreaker | Use Disruptor sequence number |
-
----
-
-## Architecture
-
-### Threading Model
-
-```
-Ingress thread(s)
-    │ publishEvent
-    ▼
-Order Ring (Disruptor, 1024 slots)
-    │
-    ▼
-MATCHING THREAD (single, pinned to a dedicated core)
-    │
-    ├── match orders (TreeMap ops, ~200 ns)
-    ├── tradeRing.publishEvent(...)       (~20 ns, emit only)
-    └── bookUpdateRing.publishEvent(...)  (~20 ns, emit only)
-                │                    │
+publishOrder(...)  ──►  Order Ring (Disruptor, ProducerType.SINGLE, BusySpin)
+                          │
+                          ▼
+                    OrderMatchingHandler            (matching thread, pinned core)
+                      • mutates the book
+                      • fills result slots in the pre-allocated OrderEvent
+                          │
+                ┌─────────┴──────────┐   Disruptor `then()` diamond: both run after matching
                 ▼                    ▼
-        Trade Ring (1024)    Book Update Ring (1024)
-                │                    │
-                ▼                    ▼
-        Consumer thread A    Consumer thread B
-        (WAL, risk)          (market data broadcast)
+        TradeLoggingHandler     user EventHandler (e.g. Main / tests)
+                │                    (observes the event only)
+                ▼
+        TradeLogger (ZeroAllocationTradeLogger)
+                │  tryClaim/commit — never blocks the matching thread
+                ▼
+        Agrona OneToOneRingBuffer (1 MB, off-heap)
+                │
+                ▼
+        LogDrainingAgent (AgentRunner on the affinity thread factory)
+                │  memcpy each message
+                ▼
+        MemoryMappedFileJournaler → trading-journal.bin (128 MB, mapped, wraps on overflow)
 ```
 
-**Critical rule**: the matching thread does NO I/O. It only:
-1. Mutates the in-memory book (TreeMap)
-2. Publishes events to downstream rings (~20 ns each)
+Important details:
 
-All I/O (disk, network, DB) happens on consumer threads.
-
-### Backpressure
-
-If a consumer is too slow, its ring fills. The matching thread's next `publishEvent` will spin/yield/sleep until a slot frees. Mitigations:
-- Make consumer handlers fast (memory copy only; defer I/O to a background flusher)
-- Use larger rings (4096/8192) for non-critical events
-- Trade events: must never drop. Market data: can drop.
-
-### WAL (Write-Ahead Log)
-
-- **WAL buffer**: in-memory staging area (Agrona `AtomicBuffer` or `ByteBuffer`)
-- **Consumer thread**: serializes trade into buffer (~10 ns), returns immediately
-- **Background flusher**: every 1 ms or 64 events → `FileChannel.write()` + `force()` (fsync)
-- **Snapshot**: periodic full book dump. On restart: load snapshot + replay WAL from that point.
-
-No external WAL library. ~50 lines of `FileChannel` + `AtomicBuffer`.
-
-### Data Structures
-
-| Structure | Current (Day 1–3) | Later (optimisation) |
-|---|---|---|
-| Order book | `TreeMap<Long, ArrayDeque<Order>>` × 2 (in-heap) | Agrona off-heap, indexed by price ticks |
-| Ring buffer events | Plain Java objects (pre-allocated by Disruptor) | Same (already zero-alloc) |
-| WAL buffer | `ByteBuffer` (direct) | Agrona `AtomicBuffer` |
-
-Migrate to off-heap only when GC pauses show up in profiling.
-
-### Price Representation
-
-**Fixed-point integers**, not floating point. `priceTicks = price × 10_000` (4 decimal places). Avoids all FP rounding issues.
-
-### Symbol Representation
-
-`int symbolId`, not a string. Map symbols to IDs at startup.
+- Both downstream handlers run **in parallel** against the same `OrderEvent`; the trade logger
+  and your handler must not assume they see a stable event after the batch (see *Event reuse*).
+- `TradeLoggingHandler` calls `logger.logExecution` / `logOrderNew` / `logSelfTradeRejected` /
+  `logOrderCancelled` depending on `resultType(i)`.
+- The journal uses `MemorySegment.copy` (memcpy) and only `force()`s on `close()`. There is no
+  periodic fsync task. When the mapped file is full, `writeOffset` resets to 0 and old records
+  are silently overwritten.
+- `TradeEvent` is **unused legacy**. The concrete trade output is `OrderEvent` result slots
+  (and the binary journal).
 
 ---
 
-## Key Design Decisions & Constraints
+## Implementation status
 
-| Decision | Rationale |
+| Area | State |
 |---|---|
-| Single matching thread per symbol | No locks, no CAS, deterministic ordering |
-| Disruptor for intra-process handoff | ~20 ns publish, zero GC, lock-free |
-| No Kafka / no gRPC in the hot path | Network I/O = ms; matching = ns. Different latency classes. |
-| No Spring Boot | 200 ms startup, BOM overrides, unnecessary DI for a single-thread loop |
-| TreeMap for initial book | O(log n) per op, ~100–200 ns, correct. Optimise after profiling. |
-| Trade price = resting order's price | Industry standard. Rewards liquidity providers. |
-| Fixed-point prices | No FP bugs, trivially serializable, fast comparisons |
-| Fat JAR via Shadow plugin | `mergeServiceFiles()`, proper JAR streaming, `runShadow` task |
+| NEW order matching (limit, price-time, partial fills, multi-level walk) | Done |
+| Trade price = resting order's price | Done |
+| Self-trade prevention | Done — rejects the aggressor and cancels its residual |
+| Price range rejection (`RESULT_PRICE_REJECTED`) | Done, but range is only the bitset index range |
+| CANCEL | **Not implemented** — sets `RESULT_CANCELLED`, does not remove the order from the book |
+| REPLACE | **Not implemented** — no-op fallthrough |
+| Order lookup by `orderId` | Does not exist (no order index anywhere) |
+| Rejection logging when the book is full | TODO — `insertNewOrder` failures are swallowed |
+| Snapshots / WAL replay / restart | Not implemented |
+| Market orders | Not implemented (limit price is always required) |
+| Risk pipeline | Not implemented |
 
-### What NOT to do
+Known latent issues (fix when you touch the area, don't assume they're intended):
 
-- Don't add locks or `synchronized` to the matching thread
-- Don't allocate objects in the hot path (events are pre-allocated and reused)
-- Don't do I/O in the matching thread
-- Don't use `double` for prices
-- Don't use `String` for symbols in the hot path
-- Don't add Kafka/gRPC between the matching thread and its consumers
-- Don't optimise before profiling (TreeMap is fine until you prove it isn't)
-
----
-
-## Disruptor Internals (Reference)
-
-### How the Ring Buffer Works
-
-- Fixed-size circular array of pre-allocated event objects (size = power of 2)
-- All coordination via **sequence numbers** (monotonically increasing longs) + memory barriers
-- No locks. Uses CAS / sequence numbers.
-
-### Producer: Claim → Fill → Publish
-
-1. **Claim** (`ringBuffer.next()`): single producer increments cursor; multi-producer uses CAS. Spins if buffer full.
-2. **Fill**: write into the pre-allocated event. No allocation, no locking.
-3. **Publish** (`ringBuffer.publish(sequence)`): single release write to the cursor. Makes the event visible to consumers.
-
-### Consumer Duty Cycle
-
-```
-while (running) {
-    long available = sequenceBarrier.waitFor(nextSequence);
-    while (nextSequence <= available) {
-        event = ringBuffer.get(nextSequence);
-        handler.onEvent(event, nextSequence, nextSequence == available);
-        nextSequence++;
-    }
-    mySequence.set(available);  // gating sequence
-}
-```
-
-### Why It's Fast
-
-| Technique | Effect |
-|---|---|
-| Pre-allocated ring | Zero GC pressure after startup |
-| Power-of-2 size | `sequence & (size - 1)` replaces `%` |
-| Cache line padding | Each `Sequence` on its own 64-byte cache line (no false sharing) |
-| Single-writer principle | Each sequence has exactly one writer |
-| Memory barriers over locks | Release/acquire semantics instead of mutex |
-| Batching | Consumers amortize sync cost over many events |
-
-### Cache Line Size Note
-
-The Disruptor hardcodes 64-byte padding (x86/ARM standard). On 128-byte-line hardware (Apple Silicon, POWER), protection is partial. For Apple Silicon, double the padding to 128 bytes or use `@Contended` (JDK 15+, requires `-XX:-RestrictContended`).
-
-### Agrona `AtomicBuffer`
-
-- **Not lock-based.** Uses `sun.misc.Unsafe` for direct memory ops.
-- `putLong`/`getLong` = plain `MOV` (~1 ns)
-- `putLongVolatile`/`getLongVolatile` = `MOV` + store-load barrier (~1–2 ns)
-- `compareAndSetLong` = `CMPXCHG` (hardware atomic, no lock)
-- Default byte order = native (little-endian on x86/ARM). No action needed for same-machine WAL replay.
+- `MatchingEngine.start()` never calls `running.setRunning(true)`, so the
+  `CANNOT_SET_UP_ORDER_BOOK_WHEN_RUNNING` guard in `setUpOrderBook` never fires.
+  `running` is otherwise unused.
+- `PriceLevel.addOrder` returns `false` when the 512-slot level is full; the book ignores the
+  return value, so the order silently disappears.
+- `ZeroAllocationOrderBook.bestBid()` returns `Long.MIN_VALUE` when empty but
+  `OnHeapOrderBook.bestBid()` returns `Long.MAX_VALUE`. Only the zero-allocation book is used by
+  the engine.
+- `OrderEvent.setExecutionResult` sets `remainingQty = quantity - filledQty` using the incoming
+  order's **total** quantity and a single fill quantity, so it is wrong after the second fill
+  of a multi-fill order. It also labels a fill `PARTIAL_EXECUTED` whenever
+  `filledQty != totalQuantity`, and `TradeLoggingHandler` then logs a spurious `logOrderNew`
+  for the residual.
+- Results are capped at `MAX_RESULT_COUNT = 16` slots. The `set*Result` writers are not
+  range-checked, so a 17th result writes past the memory segment and throws
+  `IndexOutOfBoundsException` before `incResultCount()` can ignore the overflow.
+- `MatchingEngine.handleBuy/handleSell` reread the best level only when
+  `balanceQty == 0`; the interface's "update" methods take an absolute head quantity, so the
+  loop depends on that contract.
 
 ---
 
-## JVM & OS Tuning (Later)
+## Core types
 
-```bash
-java \
-  -XX:+UseZGC \
-  -XX:ZCollectionInterval=10000 \
-  -XX:+AlwaysPreTouch \
-  -XX:ReservedCodeCacheSize=256m \
-  -Xms4g -Xmx4g \
-  -jar matching-engine.jar
+### `MatchingEngine`
+
+Owns `Int2ObjectHashMap<OrderBook> books` (symbolId → book), the Disruptor, the ring buffer,
+the trade logger and the running tracker. `setUpOrderBook(symbolId, minPriceTick)` always
+creates a `ZeroAllocationOrderBook`; calling it twice for the same symbol is a no-op.
+
+Public API:
+
+```java
+engine.setUpOrderBook(0, OrderBook.ticks(195.00)).start();
+long seq = engine.publishOrder(orderId, clientId, symbolId, priceTicks, qty, side, action);
+OrderBook book = engine.getBook(0);
+engine.shutDown();
 ```
 
-OS:
-- Pin matching thread: `taskset -c 2 java ...`
-- `cpupower frequency-set -g performance`
-- `isolcpus=2-3` in kernel params
-- Disable turbo boost if deterministic latency needed
+`side`: `0 = BUY`, `1 = SELL`. `action`: `0 = NEW`, `1 = CANCEL`, `2 = REPLACE`.
+`publishOrder` claims `ringBuffer.next()`, calls `event.reset()`, fills the fields, then
+`publish(seq)` in a `finally`.
+
+The matching handler switch is the only place order actions are interpreted
+(`onOrderEvent` → `handleNew`).
+
+### `OrderEvent`
+
+One pre-allocated instance per ring slot, reused forever.
+
+- Ingress fields: `orderId, clientId, symbolId, priceTicks, quantity, side, action, seq`.
+- Results live in a single off-heap `MemorySegment` (`Arena.ofAuto()`), 16 slots × 64 bytes:
+  `resultType` (int, offset 0), `failureReason` (byte, offset 4), `restingOrderId` (8),
+  `restingOrderClientId` (16), `filledQty` (24), `executedPriceTicks` (32).
+- `resultCount` counts committed slots; readers must check `i < resultCount()`.
+- Result types: `FULLY_EXECUTED = 0`, `PARTIAL_EXECUTED = 1`, `NEW_ORDER = 2`,
+  `PRICE_REJECTED = 3`, `CANCELLED = 4`, `SELF_TRADE_CANCELED = 0xFFFFFFFF`.
+- `sellOrderId(i)` / `buyOrderId(i)` derive the pair from the aggressor's `side`.
+- `isCancelled()` is true only when the **last** result is CANCELLED or SELF_TRADE_CANCELED.
+
+**Event reuse:** an event is reset and refilled on the next publish. Handlers that need data
+past `onEvent` must copy it out. (The tests enqueue the event object itself and only read it
+after the loop, which is fragile but currently works.)
+
+### `OrderBook` / `ZeroAllocationOrderBook`
+
+`bestBid()` / `bestAsk()` plus per-level accessors for the **head** order
+(`bestAskClientId/OrderId/OrderQuantity/PriceTicks`, same for bid) and
+`updateBestAsk(qty)` / `updateBestBid(qty)` which set the head's absolute remaining quantity
+and drop the level when it reaches 0.
+
+Internals:
+
+- `Long2LongHashMap bids`, `asks`: priceTicks → index into the level pool.
+- `BitSet3LevelIndexPriceBook`: 3-level bitmap for O(1) best-price discovery.
+- `PriceLevel[] levelPool` (4096 levels per side, 8192 total) plus `IntArrayQueue` free list.
+- `priceIndex = (int) price - minPriceTick`; `bestPrice = index + minPriceTick`.
+- Empty sides: `bestBid() = Long.MIN_VALUE`, `bestAsk() = Long.MAX_VALUE`.
+- `priceRangeCheck` accepts `0 <= priceIndex < 262_144` (`4096 * 64`).
+- `insertNewOrder(orderId, clientId, price, qty, seq, side)` — the `seq` argument is accepted
+  but unused; FIFO comes purely from insertion order into the level. Throws the shared,
+  stack-trace-free `OrderBook.PRICE_LEVEL_POOL_FULL` / `BID_PRICE_ARRAY_FULL` /
+  `ASK_PRICE_ARRAY_FULL` singletons.
+
+`OnHeapOrderBook` is an alternative `TreeMap<Long, ArrayDeque<Order>>` implementation kept for
+comparison/testing — it is not wired into the engine. `Order` is only used by it.
+
+### `PriceLevel`
+
+Per-price FIFO queue, **off-heap**: one `MemorySegment` of `512 × 64` bytes
+(`Arena.ofAuto()`) holding `orderId`, `qty`, `clientId` per slot at 8-byte offsets. `head`/`tail`
+are indices masked with `CAPACITY - 1` (power of two). Only the head order can be updated or
+removed (`updateHeadQuantity`, `removeHead`). `totalVolume` is maintained by add/fill.
+Levels are pooled and recycled with `reset(priceTicks)`.
+
+There is no way to remove an arbitrary order from a level — this is why cancel needs new work.
+
+### `BitSet3LevelIndexPriceBook`
+
+Three bitmap levels (L0 `long[4096]`, L1 `long[64]`, L2 `long`) per side. Insert sets bits,
+remove clears them and prunes empty parent bits. Best price = highest set bit (bids) or lowest
+set bit (asks) via `numberOfLeadingZeros` / `numberOfTrailingZeros`. Max index `4096 * 64`.
+Package-private; exercised directly by `BitSet3LevelIndexPriceBookTest`.
 
 ---
 
-## Reference
+## Prices, symbols, sides
 
-- **exchange-core** (GitHub): production matching engine on Disruptor + Agrona + Eclipse Collections. Best open-source reference.
-- **LMAX Disruptor docs**: `com.lmax.disruptor` Javadoc for ring buffer, wait strategies, sequence barriers.
-- **Agrona docs**: `org.agrona` for `AtomicBuffer`, `BufferUtil`, `BroadcastTransmitter`.
-
----
-
-## File Layout
-
-```
-src/main/java/com/vampireteeth/trading/
-├── Main.java              # entry point, wires everything
-├── MatchingEngine.java    # the single-threaded handler
-├── OrderBook.java         # TreeMap-based book (bids + asks)
-├── Order.java             # resting order (mutable, reused)
-├── OrderEvent.java        # ring buffer event (pre-allocated, reset per cycle)
-└── TradeEvent.java        # downstream trade event
-
-src/test/java/com/vampireteeth/trading/
-└── OrderBookTest.java     # unit tests for price-time priority
-```
+- Prices are **fixed-point longs in ticks**: `priceTicks = price × 10_000` (4 dp).
+  `OrderBook.ticks(double)` is the only conversion helper — use it, never `double` in logic.
+- `symbolId` is an `int`; books are looked up in an `Int2ObjectHashMap`, no strings on the
+  hot path.
+- `side`: `0 = BUY` (bids), `1 = SELL` (asks).
+- Each book stores prices relative to a `minPriceTick` passed to `setUpOrderBook`, so the
+  bitset index stays small.
 
 ---
 
-## Build Order
+## Matching rules (as implemented)
 
-| Week | Milestone |
-|---|---|
-| 1 | Event schema + in-heap TreeMap book + single Disruptor + unit tests for price-time priority |
-| 2 | Full matching logic (new/cancel/replace, partial fills, self-trade prevention) + trade event output |
-| 3 | Aeron or Netty ingress + market data distribution + WAL |
-| 4 | Migrate book to Agrona off-heap + JVM/OS tuning + latency benchmarking (p99, p999) |
-| 5 | Risk pipeline + snapshot/restore + chaos testing (kill -9, replay WAL) |
+```
+onOrderEvent(event):
+  book = books.get(event.symbolId)          // throws ORDER_BOOK_NOT_FOUND
+  switch action:
+    0 NEW     -> priceRangeCheck ? match : RESULT_PRICE_REJECTED
+    1 CANCEL  -> RESULT_CANCELLED (does NOT touch the book yet)
+    2 REPLACE -> nothing
+
+handleNew: BUY walks asks, SELL walks bids
+  while remaining > 0 and bestOpposite crosses limit:
+      if bestOppositeClientId == clientId:
+          SELF_TRADE_CANCELED → aggressor residual is dropped (isCancelled())
+      fill = min(remaining, headQty)
+      update head level (absolute qty)
+      emit execution at the RESTING price
+      if head empty, reload the best level
+  residual > 0 and not cancelled → insert at aggressor's limit price on its own side
+                                 → RESULT_NEW_ORDER (failure is swallowed)
 ```
 
+Domain invariants that must not regress:
+
+- **Price-time priority**: better price first, then FIFO within a level.
+- **Trade price is always the resting order's price.**
+- A limit price is a **bound**, not a target: BUY 201.02 can fill at 200.02.
+- The matching thread does **no I/O**, no allocation, no locks.
+
+---
+
+## Trade journal
+
+`MessageLayout` defines a 4-byte header (`short msgTypeId`, `short length`) and 8-byte-aligned
+records built on 64-byte "messages":
+
+| type | id | fields (all 8-byte longs) | len |
+|---|---|---|---|
+| ORDER_EXECUTED | 1 | seq, orderId, price, quantity | 32 |
+| SELF_TRADE_REJECT | 2 | seq, incomingOrderId, restingOrderId, clientId | 32 |
+| ORDER_CANCELLED | 3 | seq, orderId, reason | 24 |
+| ORDER_NEW | 4 | seq, orderId, price, quantity | 32 |
+
+`MemoryMappedFileJournaler` is single-writer: it writes into a 128 MB `READ_WRITE` mapping of
+`trading-journal.bin` in the working directory, wraps to offset 0 when full, and exposes
+`forceSync()` (currently only called from `close()`).
+
+`ZeroAllocationTradeLogger` encodes on the matching thread with `tryClaim`/`commit` and counts
+drops in `droppedLogCount` (`getDroppedLogCount()`). The drain agent runs `read(handler, 64)`
+in a `BusySpinIdleStrategy` `AgentRunner` started via `start()`. `shutDown()` closes the runner
+and the journaler.
+
+---
+
+## Tests
+
+- `MatchingEngineTest` — drives the real engine end to end: starts it, publishes orders,
+  `Thread.sleep(50)`, inspects collected results and `engine.getBook(0)`. Covers resting,
+  crossing both directions, partial fills on both sides, and two self-trade cases.
+  The handler callback stores `OrderEvent` references in an `ArrayDeque`; keep that in mind
+  before adding assertions on later events.
+- `BitSet3LevelIndexPriceBookTest` — direct bitmap insert/remove/best-price tests.
+
+When adding matching behaviour (cancel, replace, rejects), prefer tests at the
+`MatchingEngine` level, in the existing style, since the book API alone cannot express them.
+
+---
+
+## Conventions for agents
+
+- Keep the matching path allocation-free and lock-free. Pre-allocated events, primitive
+  fields, off-heap segments only.
+- Never add I/O, logging-to-console, or blocking calls to `OrderMatchingHandler`.
+- Never use `double` for prices or `String` for symbols in the hot path.
+- Respect the "shared singleton exception with `fillInStackTrace` disabled" pattern for
+  expected rejections — don't allocate exceptions per order.
+- If you add a book operation (e.g. cancel/replace), add it to the `OrderBook` interface and
+  both implementations (`ZeroAllocationOrderBook` and `OnHeapOrderBook`) so the code compiles
+  and the reference implementation stays usable for tests.
+- A cancel/replace implementation needs a new order index (`Long2LongHashMap orderId →
+  encoded price/side/slot`) and a way to remove non-head orders from `PriceLevel`; today's
+  ring buffer of slots only supports head removal.
+- Run `./gradlew test` after changes; the engine tests depend on the Disruptor pipeline, so
+  they need the JVM args already configured in `build.gradle.kts`.
