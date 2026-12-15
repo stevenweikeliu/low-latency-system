@@ -22,7 +22,7 @@ non-blocking Agrona ring buffer plus an `EventHandler` hook.
 
 ```bash
 ./gradlew shadowJar
-java -cp build/libs/matching-engine-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.Main
+java -cp build/libs/java-low-latency-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.Main
 
 ./gradlew test          # JUnit 5 + AssertJ
 ./gradlew jmh           # all *Benchmark classes (AverageTime + SampleTime, ZGC, gc profile)
@@ -30,6 +30,11 @@ java -cp build/libs/matching-engine-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.
 
 Build notes:
 
+- `shadowJar` owns the unclassified `java-low-latency-0.0.1-SNAPSHOT.jar`; the plain `jar` is
+  built as `...-thin.jar`. The two tasks must not share a path: when they did, `distZip`,
+  `distTar` and `startScripts` consumed `shadowJar` output without declaring a dependency and
+  `./gradlew build` failed Gradle's implicit-dependency validation. `distZip`/`installDist`
+  ship the thin jar plus `lib/`; `shadowDistZip`/`installShadowDist` ship the fat jar.
 - Tests and every `JavaExec` task automatically get the Agrona `--add-opens/--add-exports`
   flags from `build.gradle.kts`. Don't remove them; `UnsafeBuffer` / affinity need them.
 - `Main.main()` takes **no arguments**. It publishes four sample orders, prints the result
@@ -264,6 +269,21 @@ drops in `droppedLogCount` (`getDroppedLogCount()`). The drain agent runs `read(
 in a `BusySpinIdleStrategy` `AgentRunner` started via `start()`. `shutDown()` closes the runner
 and the journaler.
 
+`JournalReplayer` maps an existing journal `READ_ONLY` and prints one CSV row per record to an
+`Appendable` (`main` uses stdout):
+
+```
+type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode
+ORDER_EXECUTED,11,1001,2000200,75,,,
+ORDER_CANCELLED,31,7001,,,,,3
+```
+
+Columns that do not apply to a record type are empty (a self-trade puts the incoming id in
+`orderId`). Replay stops at the first zero header (the zero-filled tail of the pre-allocated
+file) and throws `IOException` on an unknown type, a payload length that does not match the
+type, or a record that runs past EOF. Run it with
+`java -cp build/libs/java-low-latency-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.JournalReplayer trading-journal.bin`.
+
 ---
 
 ## Tests
@@ -274,6 +294,9 @@ and the journaler.
   The handler callback stores `OrderEvent` references in an `ArrayDeque`; keep that in mind
   before adding assertions on later events.
 - `BitSet3LevelIndexPriceBookTest` — direct bitmap insert/remove/best-price tests.
+- `JournalReplayerTest` — fixtures are written through the real `MemoryMappedFileJournaler`, so
+  header/alignment come from production code; asserts the exact CSV for each record type, the
+  multi-record stride, and the `IOException` cases (unknown type, wrong length, past EOF).
 
 When adding matching behaviour (cancel, replace, rejects), prefer tests at the
 `MatchingEngine` level, in the existing style, since the book API alone cannot express them.

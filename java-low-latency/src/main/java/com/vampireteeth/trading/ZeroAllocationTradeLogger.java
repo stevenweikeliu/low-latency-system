@@ -87,12 +87,16 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
     private volatile long droppedLogCount = 0;
 
     public ZeroAllocationTradeLogger(ThreadFactory threadFactory) throws Exception {
+        this(threadFactory, Path.of("trading-journal.bin"));
+    }
+
+    public ZeroAllocationTradeLogger(ThreadFactory threadFactory, Path journalPath) throws Exception {
         var directBuffer = BufferUtil.allocateDirectAligned(BUFFER_CAPACITY, 64);
         this.offHeapBuffer = new UnsafeBuffer(directBuffer);
         this.ringBufferSegment = MemorySegment.ofBuffer(directBuffer);
         this.ringBuffer = new OneToOneRingBuffer(offHeapBuffer);
         this.threadFactory = threadFactory;
-        this.journaler = new MemoryMappedFileJournaler(this.ringBufferSegment, Path.of("trading-journal.bin"), (1L<<27) /*128MB*/);
+        this.journaler = new MemoryMappedFileJournaler(this.ringBufferSegment, journalPath, (1L<<27) /*128MB*/);
         this.journalingMessageHandler = new JournalingMessageHandler(journaler);
         var logDrainer = new LogDrainingAgent(ringBuffer, journalingMessageHandler);
         var idleStrategy = new BusySpinIdleStrategy();

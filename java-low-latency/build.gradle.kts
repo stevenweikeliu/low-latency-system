@@ -89,8 +89,14 @@ application {
 }
 
 tasks.shadowJar {
-    archiveClassifier.set("")  // no "-all" suffix
+    archiveClassifier.set("")  // no "-all" suffix: this is the jar you run
     mergeServiceFiles()
+}
+
+// The plain (thin) jar must not claim the same file as shadowJar, otherwise the
+// application distributions consume an output they do not depend on.
+tasks.jar {
+    archiveClassifier.set("thin")
 }
 
 tasks.withType<JavaExec>().configureEach {
