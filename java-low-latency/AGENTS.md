@@ -76,8 +76,7 @@ Important details:
 - The journal uses `MemorySegment.copy` (memcpy) and only `force()`s on `close()`. There is no
   periodic fsync task. When the mapped file is full, `writeOffset` resets to 0 and old records
   are silently overwritten.
-- `TradeEvent` is **unused legacy**. The concrete trade output is `OrderEvent` result slots
-  (and the binary journal).
+- The concrete trade output is `OrderEvent` result slots (and the binary journal).
 
 ---
 
@@ -104,9 +103,8 @@ Known latent issues (fix when you touch the area, don't assume they're intended)
   `running` is otherwise unused.
 - `PriceLevel.addOrder` returns `false` when the 512-slot level is full; the book ignores the
   return value, so the order silently disappears.
-- `ZeroAllocationOrderBook.bestBid()` returns `Long.MIN_VALUE` when empty but
-  `OnHeapOrderBook.bestBid()` returns `Long.MAX_VALUE`. Only the zero-allocation book is used by
-  the engine.
+- `ZeroAllocationOrderBook.bestBid()` returns `Long.MIN_VALUE` when empty while
+  `bestAsk()` returns `Long.MAX_VALUE`; the matching loops rely on those sentinels.
 - `OrderEvent.setExecutionResult` sets `remainingQty = quantity - filledQty` using the incoming
   order's **total** quantity and a single fill quantity, so it is wrong after the second fill
   of a multi-fill order. It also labels a fill `PARTIAL_EXECUTED` whenever
@@ -182,9 +180,6 @@ Internals:
   but unused; FIFO comes purely from insertion order into the level. Throws the shared,
   stack-trace-free `OrderBook.PRICE_LEVEL_POOL_FULL` / `BID_PRICE_ARRAY_FULL` /
   `ASK_PRICE_ARRAY_FULL` singletons.
-
-`OnHeapOrderBook` is an alternative `TreeMap<Long, ArrayDeque<Order>>` implementation kept for
-comparison/testing — it is not wired into the engine. `Order` is only used by it.
 
 ### `PriceLevel`
 
@@ -294,8 +289,7 @@ When adding matching behaviour (cancel, replace, rejects), prefer tests at the
 - Respect the "shared singleton exception with `fillInStackTrace` disabled" pattern for
   expected rejections — don't allocate exceptions per order.
 - If you add a book operation (e.g. cancel/replace), add it to the `OrderBook` interface and
-  both implementations (`ZeroAllocationOrderBook` and `OnHeapOrderBook`) so the code compiles
-  and the reference implementation stays usable for tests.
+  its only implementation, `ZeroAllocationOrderBook`.
 - A cancel/replace implementation needs a new order index (`Long2LongHashMap orderId →
   encoded price/side/slot`) and a way to remove non-head orders from `PriceLevel`; today's
   ring buffer of slots only supports head removal.

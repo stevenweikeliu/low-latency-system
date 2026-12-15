@@ -41,6 +41,23 @@ public class PriceLevel {
         this.totalVolume = 0L;
     }
 
+    // --- Off-heap order slot access (single place for the layout arithmetic) ---
+    private static int slotOffset(int index) {
+        return index << LEN_ORDER_MSG_SFT;
+    }
+
+    private static int nextIndex(int index) {
+        return (index + 1) & MASK; // Fast bitwise modulo
+    }
+
+    private long readSlot(int index, int fieldOffset) {
+        return this.orderData.get(ValueLayout.JAVA_LONG, slotOffset(index) + fieldOffset);
+    }
+
+    private void writeSlot(int index, int fieldOffset, long value) {
+        this.orderData.set(ValueLayout.JAVA_LONG, slotOffset(index) + fieldOffset, value);
+    }
+
     /**
      * Resets state for pool reusability without triggering GC allocations.
      */
@@ -59,15 +76,10 @@ public class PriceLevel {
         if (count >= CAPACITY) {
             return false; // Level queue capacity reached
         }
-        var i = tail;
-        // orderIds[i] = orderId;
-        // quantities[i] = quantity;
-        // clientIds[i] = clientId;
-        var b = i << LEN_ORDER_MSG_SFT;
-        this.orderData.set(ValueLayout.JAVA_LONG, b+OFF_ORDER_ID, orderId);
-        this.orderData.set(ValueLayout.JAVA_LONG, b+OFF_QTY, quantity);
-        this.orderData.set(ValueLayout.JAVA_LONG, b+OFF_CLIENT_ID, clientId);
-        tail = (i + 1) & MASK; // Fast bitwise modulo
+        writeSlot(tail, OFF_ORDER_ID, orderId);
+        writeSlot(tail, OFF_QTY, quantity);
+        writeSlot(tail, OFF_CLIENT_ID, clientId);
+        tail = nextIndex(tail);
         count++;
         totalVolume += quantity;
         return true;
@@ -77,14 +89,9 @@ public class PriceLevel {
      * Reduces quantity at the head of the queue during trade execution/matching.
      */
     public void updateHeadQuantity(long qty) {
-        var i = head;
-        var b = i << LEN_ORDER_MSG_SFT;
-        // var qty0 = quantities[i];
-        var qty0 = this.orderData.get(ValueLayout.JAVA_LONG, b+OFF_QTY);
-        var filledQty = qty0 - qty;
-        // quantities[i] = qty;
-        this.orderData.set(ValueLayout.JAVA_LONG, b+OFF_QTY, qty);
-        totalVolume -= filledQty;
+        var qty0 = readSlot(head, OFF_QTY);
+        writeSlot(head, OFF_QTY, qty);
+        totalVolume -= qty0 - qty;
         if (qty == 0) {
             removeHead();
         }
@@ -95,7 +102,7 @@ public class PriceLevel {
      */
     public void removeHead() {
         if (count == 0) return;
-        head = (head + 1) & MASK;
+        head = nextIndex(head);
         count--;
     }
 
@@ -117,23 +124,14 @@ public class PriceLevel {
     }
 
     public long peekHeadOrderId() {
-        var i = head;
-        var base = i << LEN_ORDER_MSG_SFT;
-        return this.orderData.get(ValueLayout.JAVA_LONG, base+OFF_ORDER_ID);
-        // return orderIds[i];
+        return readSlot(head, OFF_ORDER_ID);
     }
 
     public long peekHeadQuantity() {
-        var i = head;
-        var base = i << LEN_ORDER_MSG_SFT;
-        return this.orderData.get(ValueLayout.JAVA_LONG, base+OFF_QTY);
-        // return quantities[i];
+        return readSlot(head, OFF_QTY);
     }
 
     public long peekHeadClientId() {
-        var i = head;
-        var base = i << LEN_ORDER_MSG_SFT;
-        return this.orderData.get(ValueLayout.JAVA_LONG, base+OFF_CLIENT_ID);
-        // return clientIds[head];
+        return readSlot(head, OFF_CLIENT_ID);
     }
 }

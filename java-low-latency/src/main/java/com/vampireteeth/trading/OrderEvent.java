@@ -49,6 +49,39 @@ public class OrderEvent {
 
     long remainingQty;
 
+    // --- Off-heap result slot access (single place for the layout arithmetic) ---
+    private static long slotBase(int index) {
+        return (long) index << LEN_RES_DATA_SFT;
+    }
+
+    private boolean hasResult(int i) {
+        return i >= 0 && i < resultCount;
+    }
+
+    private byte getByte(int i, int fieldOffset) {
+        return this.resultData.get(ValueLayout.JAVA_BYTE, slotBase(i) + fieldOffset);
+    }
+
+    private int getInt(int i, int fieldOffset) {
+        return this.resultData.get(ValueLayout.JAVA_INT, slotBase(i) + fieldOffset);
+    }
+
+    private long getLong(int i, int fieldOffset) {
+        return this.resultData.get(ValueLayout.JAVA_LONG, slotBase(i) + fieldOffset);
+    }
+
+    private void putByte(int i, int fieldOffset, byte value) {
+        this.resultData.set(ValueLayout.JAVA_BYTE, slotBase(i) + fieldOffset, value);
+    }
+
+    private void putInt(int i, int fieldOffset, int value) {
+        this.resultData.set(ValueLayout.JAVA_INT, slotBase(i) + fieldOffset, value);
+    }
+
+    private void putLong(int i, int fieldOffset, long value) {
+        this.resultData.set(ValueLayout.JAVA_LONG, slotBase(i) + fieldOffset, value);
+    }
+
     public void reset() {
         orderId = 0;
         clientId = 0;
@@ -101,47 +134,40 @@ public class OrderEvent {
     }
 
     public byte failureReason(int i) {
-        if (i >= resultCount) return 0;
-        var base = i << LEN_RES_DATA_SFT;
-        return (byte)this.resultData.get(ValueLayout.JAVA_BYTE, base+OFF_FAIL_REASON);
+        if (!hasResult(i)) return 0;
+        return getByte(i, OFF_FAIL_REASON);
         // return failureReason[i];
     }
 
     public long executedPriceTicks(int i) {
-        if (i >= resultCount) return 0;
-        var base = i << LEN_RES_DATA_SFT;
-        return this.resultData.get(ValueLayout.JAVA_LONG, base+OFF_EXEC_PRICE_TICKS);
+        if (!hasResult(i)) return 0;
+        return getLong(i, OFF_EXEC_PRICE_TICKS);
     }
 
     public long filledQty(int i) {
-        if (i >= resultCount) return 0;
-        var base = i << LEN_RES_DATA_SFT;
-        return this.resultData.get(ValueLayout.JAVA_LONG, base+OFF_FILLED_QTY);
+        if (!hasResult(i)) return 0;
+        return getLong(i, OFF_FILLED_QTY);
     }
 
     public long restingOrderId(int i) {
-        if (i >= resultCount) return 0;
-        var base = i << LEN_RES_DATA_SFT;
-        return this.resultData.get(ValueLayout.JAVA_LONG, base+OFF_RESTING_ORDER_ID);
+        if (!hasResult(i)) return 0;
+        return getLong(i, OFF_RESTING_ORDER_ID);
     }
 
     public int resultType(int i) {
-        if (i >= resultCount) return 0;
-        var base = i << LEN_RES_DATA_SFT;
-        return this.resultData.get(ValueLayout.JAVA_INT, base+OFF_RES_TYPE);
+        if (!hasResult(i)) return 0;
+        return getInt(i, OFF_RES_TYPE);
     }
 
     public long sellOrderId(int i) {
-        if (resultCount == 0 || i >= resultCount) return 0;
-        var base = i << LEN_RES_DATA_SFT;
-        var restingOrderId = this.resultData.get(ValueLayout.JAVA_LONG, base+OFF_RESTING_ORDER_ID);
+        if (!hasResult(i)) return 0;
+        var restingOrderId = getLong(i, OFF_RESTING_ORDER_ID);
         return side == 0 /*is buy*/ ? restingOrderId : orderId;
     }
 
     public long buyOrderId(int i) {
-        if (resultCount == 0 || i >= resultCount) return 0;
-        var base = i << LEN_RES_DATA_SFT;
-        var restingOrderId = this.resultData.get(ValueLayout.JAVA_LONG, base+OFF_RESTING_ORDER_ID);
+        if (!hasResult(i)) return 0;
+        var restingOrderId = getLong(i, OFF_RESTING_ORDER_ID);
         return side == 0 /*is buy*/ ? orderId : restingOrderId;
     }
 
@@ -150,27 +176,21 @@ public class OrderEvent {
     }
 
     public long restingOrderClientId(int i) {
-        var base = i << LEN_RES_DATA_SFT;
-        return this.resultData.get(ValueLayout.JAVA_LONG, base+OFF_RESTING_ORDER_CLIENT_ID);
+        if (!hasResult(i)) return 0;
+        return getLong(i, OFF_RESTING_ORDER_CLIENT_ID);
     }
 
     // State update functions: called in hot-path
     public void setSelfTradeRejectedResult() {
-        var idx = resultCount;
-        var base = idx << LEN_RES_DATA_SFT;
-        this.resultData.set(ValueLayout.JAVA_INT, base+OFF_RES_TYPE, ResultType.RESULT_SELF_TRADE_CANCELED);
+        putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_SELF_TRADE_CANCELED);
     }
 
     public void setPriceRejectedResult() {
-        var idx = resultCount;
-        var base = idx << LEN_RES_DATA_SFT;
-        this.resultData.set(ValueLayout.JAVA_INT, base+OFF_RES_TYPE, ResultType.RESULT_PRICE_REJECTED);
+        putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_PRICE_REJECTED);
     }
 
     public void setNewOrderResult() {
-        var idx = resultCount;
-        var base = idx << LEN_RES_DATA_SFT;
-        this.resultData.set(ValueLayout.JAVA_INT, base+OFF_RES_TYPE, ResultType.RESULT_NEW_ORDER);
+        putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_NEW_ORDER);
     }
 
     public void setExecutionResult(long executedPriceTicks, long filledQty, long restingOrderId, long restingClientId) {
@@ -183,21 +203,17 @@ public class OrderEvent {
         var isFull = filledQty == quantity;
         var resType = isFull ? ResultType.RESULT_FULLY_EXECUTED : ResultType.RESULT_PARTIAL_EXECUTED;
 
-        var base = idx << LEN_RES_DATA_SFT;
-        this.resultData.set(ValueLayout.JAVA_BYTE, base+OFF_FAIL_REASON, (byte)0);
-        this.resultData.set(ValueLayout.JAVA_LONG, base+OFF_RESTING_ORDER_ID, restingOrderId);
-        this.resultData.set(ValueLayout.JAVA_LONG, base+OFF_RESTING_ORDER_CLIENT_ID, restingClientId);
-        this.resultData.set(ValueLayout.JAVA_LONG, base+OFF_FILLED_QTY, filledQty);
-        this.resultData.set(ValueLayout.JAVA_LONG, base+OFF_EXEC_PRICE_TICKS, executedPriceTicks);
-        this.resultData.set(ValueLayout.JAVA_INT, base+OFF_RES_TYPE, resType);
+        putByte(idx, OFF_FAIL_REASON, (byte) 0);
+        putLong(idx, OFF_RESTING_ORDER_ID, restingOrderId);
+        putLong(idx, OFF_RESTING_ORDER_CLIENT_ID, restingClientId);
+        putLong(idx, OFF_FILLED_QTY, filledQty);
+        putLong(idx, OFF_EXEC_PRICE_TICKS, executedPriceTicks);
+        putInt(idx, OFF_RES_TYPE, resType);
         this.remainingQty = quantity - filledQty;
     }
 
     public void setCancelled() {
-        var idx = resultCount;
-        // this.resultType[idx] = ResultType.RESULT_CANCELLED;
-        var base = idx << LEN_RES_DATA_SFT;
-        this.resultData.set(ValueLayout.JAVA_INT, base+OFF_RES_TYPE, ResultType.RESULT_CANCELLED);
+        putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_CANCELLED);
     }
 
     public void incResultCount() {
@@ -211,11 +227,7 @@ public class OrderEvent {
         if (resultCount == 0) {
             return false;
         }
-        var last = resultCount - 1;
-        // var resType = resultType[last];
-        var base = last << LEN_RES_DATA_SFT;
-        var resType = this.resultData.get(ValueLayout.JAVA_INT, base+OFF_RES_TYPE);
-        return switch (resType) {
+        return switch (getInt(resultCount - 1, OFF_RES_TYPE)) {
             case ResultType.RESULT_CANCELLED, ResultType.RESULT_SELF_TRADE_CANCELED -> true;
             default -> false;
         };
