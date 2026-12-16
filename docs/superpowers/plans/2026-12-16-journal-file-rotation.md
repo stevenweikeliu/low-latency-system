@@ -331,3 +331,164 @@ Expected: BUILD SUCCESSFUL, 39 tests, 0 failures; `trading-journal.bin` mtime un
 git add src/main/java/com/vampireteeth/trading/ZeroAllocationTradeLogger.java src/test/java/com/vampireteeth/trading/JournalReplayerTest.java AGENTS.md
 git commit -m "pin the journal rotator to the logger affinity factory"
 ```
+
+---
+
+### Task 4: Replace the lock-based handoff with lock-free slots; close safely
+
+**Files:**
+- Modify: `src/main/java/com/vampireteeth/trading/MemoryMappedFileJournaler.java`
+- Modify: `src/main/java/com/vampireteeth/trading/ZeroAllocationTradeLogger.java`
+- Modify: `AGENTS.md`
+- Test: `src/test/java/com/vampireteeth/trading/JournalReplayerTest.java`
+
+**Interfaces:**
+- Consumes: Task 1's `MappedFile`, `open(long)`, rotator lifecycle.
+- Produces:
+  - `public void beginClose()` — clears `running`; spinning appender throws `IllegalStateException("Journal closed")`, spinning rotator exits.
+  - `next`/`retired` plain fields accessed through static `VarHandle`s (`setRelease`, `getAcquire`, `getAndSet`); `ReentrantLock`/`Condition` removed; waits are `Thread.onSpinWait()`.
+  - `close()` calls `beginClose()`, joins the rotator without a timeout, and is idempotent.
+  - `open()` uses `StandardOpenOption.CREATE_NEW`.
+  - `ZeroAllocationTradeLogger.shutDown()` calls `journaler.beginClose()` before `logDrainerRunner.close()`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```java
+@Test
+@Timeout(5)
+void beginCloseWakesAnAppenderWaitingForTheNextFile() throws Exception {
+    Path base = tempDir.resolve("closing-while-spinning.bin");
+    ThreadFactory slowFactory = runnable -> {
+        Thread thread = new Thread(() -> {
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            runnable.run();
+        }, "slow-rotator");
+        thread.setDaemon(true);
+        return thread;
+    };
+
+    try (Arena arena = Arena.ofShared()) {
+        MemorySegment src = arena.allocate(64L, 8L);
+        try (MemoryMappedFileJournaler journaler =
+                     new MemoryMappedFileJournaler(src, base, 80L, slowFactory)) {
+            append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+            append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+
+            var outcome = new CompletableFuture<Throwable>();
+            Thread appender = new Thread(() -> {
+                try {
+                    append(journaler, src, exec(3L, 103L, 1_000_300L, 3L));
+                    outcome.complete(null);
+                } catch (Throwable t) {
+                    outcome.complete(t);
+                }
+            }, "spinning-append");
+            appender.setDaemon(true);
+            appender.start();
+
+            Thread.sleep(100); // let it start spinning on the late B
+            journaler.beginClose();
+
+            assertThat(outcome.get(2, TimeUnit.SECONDS))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Journal closed");
+        }
+    }
+}
+
+@Test
+@Timeout(5)
+void throwsWhenTheNextGenerationAlreadyExists() throws Exception {
+    Path base = tempDir.resolve("existing.bin");
+    try (Arena arena = Arena.ofShared()) {
+        MemorySegment src = arena.allocate(64L, 8L);
+        try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 80L)) {
+            Files.write(tempDir.resolve("existing.bin.2"), new byte[0]); // not ours to overwrite
+
+            append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+            append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+            append(journaler, src, exec(3L, 103L, 1_000_300L, 3L));
+            append(journaler, src, exec(4L, 104L, 1_000_400L, 4L));
+
+            var outcome = new CompletableFuture<Throwable>();
+            Thread appender = new Thread(() -> {
+                try {
+                    append(journaler, src, exec(5L, 105L, 1_000_500L, 5L));
+                    outcome.complete(null);
+                } catch (Throwable t) {
+                    outcome.complete(t);
+                }
+            }, "overflow-append");
+            appender.setDaemon(true);
+            appender.start();
+
+            assertThat(outcome.get(2, TimeUnit.SECONDS)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+}
+
+@Test
+@Timeout(10)
+void closeWaitsForARotatorThatIsStillFinishing() throws Exception {
+    Path base = tempDir.resolve("slow-start.bin");
+    var threads = new CopyOnWriteArrayList<Thread>();
+    ThreadFactory slowFactory = runnable -> {
+        Thread thread = new Thread(() -> {
+            try {
+                Thread.sleep(2500); // longer than the old 2s join bound
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            runnable.run();
+        }, "slow-start-rotator");
+        thread.setDaemon(true);
+        threads.add(thread);
+        return thread;
+    };
+
+    try (Arena arena = Arena.ofConfined()) {
+        MemorySegment src = arena.allocate(64L, 8L);
+        new MemoryMappedFileJournaler(src, base, 4096L, slowFactory).close();
+    }
+
+    assertThat(threads).hasSize(1).allMatch(thread -> !thread.isAlive());
+}
+```
+
+Also strengthen the exact-fit test: open the journaler directly and assert
+`journaler.getWriteOffset()` is `80L` after the two appends, before closing.
+
+- [ ] **Step 2: Run the tests to verify they fail**
+
+Run: `./gradlew test --tests 'com.vampireteeth.trading.JournalReplayerTest.beginCloseWakesAnAppenderWaitingForTheNextFile' --rerun-tasks`
+Expected: FAIL — `beginClose` does not exist (compile error).
+Run: `./gradlew test --tests 'com.vampireteeth.trading.JournalReplayerTest.throwsWhenTheNextGenerationAlreadyExists' --rerun-tasks`
+Expected: FAIL — `CREATE` opens the planted file, the appender completes normally.
+
+- [ ] **Step 3: Implement the lock-free handoff and close ordering**
+
+- Remove `ReentrantLock`/`Condition` and the two handoff conditions.
+- Add static `VarHandle`s `NEXT`/`RETIRED` for the plain `next`/`retired` fields; publish with `setRelease`, consume with `getAndSet`, spin with `getAcquire` + `Thread.onSpinWait()`.
+- `swapToNextFile()`: spin on `NEXT` checking `rotatorFailure` then `running`; then `RETIRED.setRelease(this, current)`, `current = target`, `writeOffset = 0`.
+- Rotator: publish prepared with `NEXT.setRelease`; spin on `RETIRED` while `running`; close the retired file.
+- `failRotation(Throwable)`: store `rotatorFailure`, `running = false`.
+- `beginClose()`: `running = false`. `close()`: `beginClose()`, join the rotator in a loop (restore the interrupt flag afterwards), then close `next`/`retired`/`current` via `getAndSet`; null `current` so a second `close()` is a no-op.
+- `open()`: `StandardOpenOption.CREATE_NEW`.
+- `ZeroAllocationTradeLogger.shutDown()`: `journaler.beginClose();` before `logDrainerRunner.close();`.
+- Update `AGENTS.md` architecture diagram/bullets that still say the journal wraps and overwrites, and the "park" wording to "spin".
+
+- [ ] **Step 4: Run the full suite**
+
+Run: `./gradlew clean build compileJmhJava --rerun-tasks`
+Expected: BUILD SUCCESSFUL, 42 tests, 0 failures; `trading-journal.bin` mtime unchanged.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/main/java/com/vampireteeth/trading/MemoryMappedFileJournaler.java src/main/java/com/vampireteeth/trading/ZeroAllocationTradeLogger.java src/test/java/com/vampireteeth/trading/JournalReplayerTest.java AGENTS.md
+git commit -m "replace the journal rotation lock with lock-free handoff slots"
+```

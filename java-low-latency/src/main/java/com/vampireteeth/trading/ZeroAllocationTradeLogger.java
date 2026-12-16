@@ -189,6 +189,8 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
 
     @Override
     public void shutDown() {
+        // Unblock a drain thread that is spinning for the next journal file before waiting on it.
+        journaler.beginClose();
         logDrainerRunner.close();
         try {
             journaler.close();

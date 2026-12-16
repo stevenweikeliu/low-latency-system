@@ -69,7 +69,7 @@ publishOrder(...)  ──►  Order Ring (Disruptor, ProducerType.SINGLE, BusySp
         LogDrainingAgent (AgentRunner on the affinity thread factory)
                 │  memcpy each message
                 ▼
-        MemoryMappedFileJournaler → trading-journal.bin (128 MB, mapped, wraps on overflow)
+        MemoryMappedFileJournaler → trading-journal.bin (128 MB, mapped, rolls to a new generation)
 ```
 
 Important details:
@@ -78,9 +78,9 @@ Important details:
   and your handler must not assume they see a stable event after the batch (see *Event reuse*).
 - `TradeLoggingHandler` calls `logger.logExecution` / `logOrderNew` / `logSelfTradeRejected` /
   `logOrderCancelled` depending on `resultType(i)`.
-- The journal uses `MemorySegment.copy` (memcpy) and only `force()`s on `close()`. There is no
-  periodic fsync task. When the mapped file is full, `writeOffset` resets to 0 and old records
-  are silently overwritten.
+- The journal uses `MemorySegment.copy` (memcpy) and only `force()`s on `close()` and when a
+  generation is retired. There is no periodic fsync task. When the mapped file is full, a new
+  generation is created instead; nothing is ever overwritten.
 - The concrete trade output is `OrderEvent` result slots (and the binary journal).
 
 ---
@@ -266,17 +266,21 @@ while a rotator thread keeps **B**, the next generation (`<base>.1`, `.2`, ...),
 mapped. When the next record does not fit, `appendMessage` makes B current, resets the offset
 and hands A to the rotator; it never forces, unmaps, closes, opens or maps anything itself. The
 rotator force-closes the retired A and then prepares the following file as the new B. If B is
-not ready yet, `appendMessage` parks on the handoff condition — the drain thread stalls, the
-Agrona ring fills, and `tryClaim` drops are counted; the matching thread never blocks. A rotator
-failure is recorded and the next swap throws `IllegalStateException` instead of parking forever
-(the drain agent's `onError` swallows it, as before).
+not ready yet, `appendMessage` spins with `Thread.onSpinWait()` (no lock, no park) — the drain
+thread stalls, the Agrona ring fills, and `tryClaim` drops are counted; the matching thread never
+blocks. The slots are plain fields accessed through `VarHandle` acquire/release operations, with
+one producer and one consumer each. A rotator failure is recorded and the next swap throws
+`IllegalStateException` instead of spinning forever (the drain agent's `onError` swallows it, as
+before). Generations are opened with `CREATE_NEW`, so an existing file is never overwritten.
 
 On open the journaler scans the directory and starts at the next unused generation, so a restart
 never appends to or clobbers an earlier run. All files are preallocated to the full capacity, so
 the zero-filled tail of the newest file is the end marker. The rotator runs on the `ThreadFactory`
 passed by `ZeroAllocationTradeLogger`, i.e. the pipeline's affinity factory, so it gets its own
 pinned core. `forceSync()` forces the current file only; the rotator forces a file before closing
-it. `close()` stops and joins the rotator (2s), then closes anything still mapped. Each engine
+it. `shutDown()` calls `journaler.beginClose()` before stopping the drain agent, so a spinning
+appender cannot block shutdown; `close()` then joins the rotator without a timeout (its remaining
+work is at most one file close) and force-closes anything still mapped. Each engine
 start (every `Main` run, every JMH trial) leaves a new `trading-journal.bin[.N]`; old generations
 accumulate until you delete them. A pre-existing file at the base path is treated as generation
 0, so the next run writes `.1` rather than overwriting it.
@@ -324,7 +328,7 @@ generation — lexical order would put `.10` before `.2`. Run it with
   header/alignment come from production code; asserts the exact CSV for each record type, the
   multi-record stride, roll-on-overflow into `<base>.1`, whole-roll replay, new-file-per-open,
   numeric (not lexical) generation ordering, directory filtering, and the `IOException` cases.
-  Rotation tests cover the pre-created next file, parking when it is late (slow rotator factory),
+  Rotation tests cover the pre-created next file, spinning when it is late (slow rotator factory),
   multiple swaps, exact-fit boundaries, stopping the rotator on close, fail-fast on a rotator
   error, and the logger thread factory. `replaysRecordsWrittenByTheProductionTradeLogger` drives
   `ZeroAllocationTradeLogger` end to end so writer and reader field order are checked against

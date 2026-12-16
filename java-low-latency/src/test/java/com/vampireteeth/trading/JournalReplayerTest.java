@@ -396,9 +396,16 @@ class JournalReplayerTest {
     @Test
     void doesNotSwapWhenTheLastRecordFitsExactly() throws Exception {
         Path base = tempDir.resolve("exact.bin");
-        appendEntries(base, 80L,
-                exec(1L, 101L, 1_000_100L, 1L),
-                exec(2L, 102L, 1_000_200L, 2L));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 80L)) {
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+
+                // A premature swap would reset the offset to 40; the file is exactly full here.
+                assertThat(journaler.getWriteOffset()).isEqualTo(80L);
+            }
+        }
 
         assertThat(tempDir.resolve("exact.bin.2")).doesNotExist();
 
@@ -408,6 +415,111 @@ class JournalReplayerTest {
                 .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
                         + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
                         + "ORDER_EXECUTED,2,102,1000200,2,,,\n");
+    }
+
+    @Test
+    @Timeout(5)
+    void beginCloseWakesAnAppenderWaitingForTheNextFile() throws Exception {
+        Path base = tempDir.resolve("closing-while-spinning.bin");
+        ThreadFactory slowFactory = runnable -> {
+            Thread thread = new Thread(() -> {
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                runnable.run();
+            }, "slow-rotator");
+            thread.setDaemon(true);
+            return thread;
+        };
+
+        try (Arena arena = Arena.ofShared()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler =
+                         new MemoryMappedFileJournaler(src, base, 80L, slowFactory)) {
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+
+                var outcome = new CompletableFuture<Throwable>();
+                Thread appender = new Thread(() -> {
+                    try {
+                        append(journaler, src, exec(3L, 103L, 1_000_300L, 3L));
+                        outcome.complete(null);
+                    } catch (Throwable t) {
+                        outcome.complete(t);
+                    }
+                }, "spinning-append");
+                appender.setDaemon(true);
+                appender.start();
+
+                Thread.sleep(100); // let it start spinning on the late B
+                journaler.beginClose();
+
+                assertThat(outcome.get(2, TimeUnit.SECONDS))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("Journal closed");
+            }
+        }
+    }
+
+    @Test
+    @Timeout(5)
+    void throwsWhenTheNextGenerationAlreadyExists() throws Exception {
+        Path base = tempDir.resolve("existing.bin");
+        try (Arena arena = Arena.ofShared()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 80L)) {
+                Files.write(tempDir.resolve("existing.bin.2"), new byte[0]); // not ours to overwrite
+
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+                append(journaler, src, exec(3L, 103L, 1_000_300L, 3L));
+                append(journaler, src, exec(4L, 104L, 1_000_400L, 4L));
+
+                var outcome = new CompletableFuture<Throwable>();
+                Thread appender = new Thread(() -> {
+                    try {
+                        append(journaler, src, exec(5L, 105L, 1_000_500L, 5L));
+                        outcome.complete(null);
+                    } catch (Throwable t) {
+                        outcome.complete(t);
+                    }
+                }, "overflow-append");
+                appender.setDaemon(true);
+                appender.start();
+
+                assertThat(outcome.get(2, TimeUnit.SECONDS)).isInstanceOf(IllegalStateException.class);
+                assertThat(Files.size(tempDir.resolve("existing.bin.2"))).isZero();
+            }
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void closeWaitsForARotatorThatIsStillFinishing() throws Exception {
+        Path base = tempDir.resolve("slow-start.bin");
+        var threads = new CopyOnWriteArrayList<Thread>();
+        ThreadFactory slowFactory = runnable -> {
+            Thread thread = new Thread(() -> {
+                try {
+                    Thread.sleep(2500); // longer than the old 2s join bound
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                runnable.run();
+            }, "slow-start-rotator");
+            thread.setDaemon(true);
+            threads.add(thread);
+            return thread;
+        };
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            new MemoryMappedFileJournaler(src, base, 4096L, slowFactory).close();
+        }
+
+        assertThat(threads).hasSize(1).allMatch(thread -> !thread.isAlive());
     }
 
     @Test

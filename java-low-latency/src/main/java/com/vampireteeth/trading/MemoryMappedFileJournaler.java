@@ -3,14 +3,13 @@ package com.vampireteeth.trading;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 import static java.lang.foreign.ValueLayout.JAVA_SHORT;
@@ -22,20 +21,30 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
             Math.max(MessageLayout.EXEC_MSG_LEN, MessageLayout.STR_MSG_LEN),
             Math.max(MessageLayout.CANCEL_MSG_LEN, MessageLayout.NEW_MSG_LEN));
     private static final int MAX_ALIGNED_RECORD_SIZE = (HEADER_SIZE + MAX_PAYLOAD + 7) & ~7;
-    private static final long ROTATOR_JOIN_MILLIS = TimeUnit.SECONDS.toMillis(2);
+
+    private static final VarHandle NEXT;
+    private static final VarHandle RETIRED;
+
+    static {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            NEXT = lookup.findVarHandle(MemoryMappedFileJournaler.class, "next", MappedFile.class);
+            RETIRED = lookup.findVarHandle(MemoryMappedFileJournaler.class, "retired", MappedFile.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     private final MemorySegment srcSegment;
     private final Path basePath;
     private final long capacityBytes;
 
-    private final ReentrantLock handoff = new ReentrantLock();
-    private final Condition nextReady = handoff.newCondition();
-    private final Condition retiredReady = handoff.newCondition();
     private final Thread rotator;
     private volatile boolean running = true;
     private volatile Throwable rotatorFailure;
 
-    // Handoff slots: the appender takes `next` and publishes the old file as `retired`.
+    // Lock-free handoff slots: the appender takes `next`, the rotator takes `retired`.
+    // NEXT: one producer (rotator), one consumer (appender). RETIRED: the reverse.
     private MappedFile next;
     private MappedFile retired;
 
@@ -62,8 +71,17 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         long startGeneration = findStartGeneration(logFilePath);
         this.current = open(startGeneration);
         this.nextGeneration = startGeneration + 1;
-        this.rotator = threadFactory.newThread(this::rotationLoop);
-        this.rotator.start();
+
+        Thread created;
+        try {
+            created = threadFactory.newThread(this::rotationLoop);
+            created.start();
+        } catch (Throwable failure) {
+            closeQuietly(this.current);
+            this.current = null;
+            throw failure;
+        }
+        this.rotator = created;
     }
 
     /**
@@ -78,6 +96,11 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         // Enforce 8-byte cache-line alignment
         // Align to the next multiple of 8: 28 -> 32, 15 -> 16, 3 -> 8
         long alignedRecordSize = (unalignedRecordSize + 7L) & ~7L;
+
+        if (alignedRecordSize > capacityBytes) {
+            throw new IllegalArgumentException(
+                    "Record of " + alignedRecordSize + " bytes does not fit in a " + capacityBytes + "-byte file");
+        }
 
         if (writeOffset + alignedRecordSize > capacityBytes) {
             swapToNextFile();
@@ -99,42 +122,47 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         return true;
     }
 
+    /**
+     * Takes the pre-mapped next file and hands the old one to the rotator. Spins (no lock, no
+     * park) only while the rotator has not published the next file yet.
+     */
     private void swapToNextFile() {
-        handoff.lock();
-        try {
-            while (next == null) {
-                Throwable failure = rotatorFailure;
-                if (failure != null) {
-                    throw new IllegalStateException("Journal rotation failed", failure);
-                }
-                if (!running) {
-                    throw new IllegalStateException("Journal closed");
-                }
-                nextReady.awaitUninterruptibly();
+        MappedFile target = (MappedFile) NEXT.getAndSet(this, null);
+        while (target == null) {
+            Throwable failure = rotatorFailure;
+            if (failure != null) {
+                throw new IllegalStateException("Journal rotation failed", failure);
             }
-            MappedFile target = next;
-            next = null;
-            retired = current;
-            current = target;
-            writeOffset = 0L;
-            retiredReady.signalAll();
-        } finally {
-            handoff.unlock();
+            if (!running) {
+                throw new IllegalStateException("Journal closed");
+            }
+            Thread.onSpinWait();
+            target = (MappedFile) NEXT.getAndSet(this, null);
         }
+        RETIRED.setRelease(this, current);
+        current = target;
+        writeOffset = 0L;
     }
 
     private void rotationLoop() {
         try {
             while (running) {
                 MappedFile prepared = open(nextGeneration++);
-                if (!publish(prepared)) {
+                if (!running) {
                     closeQuietly(prepared);
                     return;
                 }
-                MappedFile old = takeRetired();
-                if (old == null) {
-                    return;
+                NEXT.setRelease(this, prepared);
+
+                MappedFile old = (MappedFile) RETIRED.getAcquire(this);
+                while (old == null) {
+                    if (!running) {
+                        return; // close() force-closes whatever is still in the slots
+                    }
+                    Thread.onSpinWait();
+                    old = (MappedFile) RETIRED.getAcquire(this);
                 }
+                old = (MappedFile) RETIRED.getAndSet(this, null);
                 old.close();
             }
         } catch (Throwable failure) {
@@ -143,45 +171,12 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
     }
 
     /**
-     * Records the failure and wakes the appender so it throws instead of parking forever.
+     * Records the failure and flips {@code running} so a spinning appender throws instead of
+     * spinning forever.
      */
     private void failRotation(Throwable failure) {
         rotatorFailure = failure;
         running = false;
-        handoff.lock();
-        try {
-            nextReady.signalAll();
-        } finally {
-            handoff.unlock();
-        }
-    }
-
-    private boolean publish(MappedFile prepared) {
-        handoff.lock();
-        try {
-            if (!running) {
-                return false;
-            }
-            next = prepared;
-            nextReady.signalAll();
-            return true;
-        } finally {
-            handoff.unlock();
-        }
-    }
-
-    private MappedFile takeRetired() {
-        handoff.lock();
-        try {
-            while (retired == null && running) {
-                retiredReady.awaitUninterruptibly();
-            }
-            MappedFile old = retired;
-            retired = null;
-            return old;
-        } finally {
-            handoff.unlock();
-        }
     }
 
     private MappedFile open(long generation) throws Exception {
@@ -192,7 +187,7 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                     fileFor(generation),
                     StandardOpenOption.READ,
                     StandardOpenOption.WRITE,
-                    StandardOpenOption.CREATE
+                    StandardOpenOption.CREATE_NEW
             );
             MemorySegment segment = channel.map(
                     FileChannel.MapMode.READ_WRITE,
@@ -200,13 +195,21 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                     capacityBytes,
                     arena
             );
-            return new MappedFile(generation, arena, channel, segment);
-        } catch (Exception e) {
+            return new MappedFile(arena, channel, segment);
+        } catch (Throwable failure) {
             if (channel != null) {
-                channel.close();
+                try {
+                    channel.close();
+                } catch (Throwable suppressed) {
+                    failure.addSuppressed(suppressed);
+                }
             }
-            arena.close();
-            throw e;
+            try {
+                arena.close();
+            } catch (Throwable suppressed) {
+                failure.addSuppressed(suppressed);
+            }
+            throw failure;
         }
     }
 
@@ -267,6 +270,9 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
     }
 
     private static void closeQuietly(MappedFile file) {
+        if (file == null) {
+            return;
+        }
         try {
             file.close();
         } catch (Exception ignored) {
@@ -278,59 +284,63 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
      * Asynchronously flushes dirty memory pages to disk (msync) without stalling hot path.
      */
     public void forceSync() {
-        current.force();
+        MappedFile file = current;
+        if (file != null) {
+            file.force();
+        }
     }
 
     public long getWriteOffset() {
         return writeOffset;
     }
 
+    /**
+     * Stops the rotator and any spinning appender without closing the mappings. Call this before
+     * stopping the thread that appends, so a parked appender cannot block shutdown.
+     */
+    public void beginClose() {
+        running = false;
+    }
+
     @Override
     public void close() throws Exception {
-        running = false;
-        handoff.lock();
-        try {
-            nextReady.signalAll();
-            retiredReady.signalAll();
-        } finally {
-            handoff.unlock();
-        }
+        beginClose();
+        joinRotator();
 
-        try {
-            rotator.join(ROTATOR_JOIN_MILLIS);
-        } catch (InterruptedException e) {
+        MappedFile leftoverNext = (MappedFile) NEXT.getAndSet(this, null);
+        MappedFile leftoverRetired = (MappedFile) RETIRED.getAndSet(this, null);
+        MappedFile last = current;
+        current = null;
+
+        closeQuietly(leftoverNext);
+        closeQuietly(leftoverRetired);
+        closeQuietly(last);
+    }
+
+    /**
+     * Waits for the rotator to finish. The wait is unbounded: after {@code running} is false the
+     * rotator no longer waits on anything, so its remaining work is at most one close of a file.
+     */
+    private void joinRotator() {
+        boolean interrupted = false;
+        while (rotator.isAlive()) {
+            try {
+                rotator.join();
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
             Thread.currentThread().interrupt();
         }
-
-        MappedFile leftoverNext;
-        MappedFile leftoverRetired;
-        handoff.lock();
-        try {
-            leftoverNext = next;
-            next = null;
-            leftoverRetired = retired;
-            retired = null;
-        } finally {
-            handoff.unlock();
-        }
-
-        if (leftoverNext != null) {
-            closeQuietly(leftoverNext);
-        }
-        if (leftoverRetired != null) {
-            closeQuietly(leftoverRetired);
-        }
-        closeQuietly(current);
     }
 
     private static final class MappedFile {
-        final long generation;
         final Arena arena;
         final FileChannel channel;
         final MemorySegment segment;
 
-        private MappedFile(long generation, Arena arena, FileChannel channel, MemorySegment segment) {
-            this.generation = generation;
+        private MappedFile(Arena arena, FileChannel channel, MemorySegment segment) {
             this.arena = arena;
             this.channel = channel;
             this.segment = segment;
@@ -341,9 +351,15 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         }
 
         void close() throws Exception {
-            segment.force();   // 1. Flush unwritten memory pages to persistent disk
-            arena.close();     // 2. Deterministically unmap MemorySegment & release native memory
-            channel.close();   // 3. Close underlying OS file descriptor
+            try {
+                segment.force();   // 1. Flush unwritten memory pages to persistent disk
+            } finally {
+                try {
+                    arena.close(); // 2. Deterministically unmap MemorySegment & release native memory
+                } finally {
+                    channel.close(); // 3. Close underlying OS file descriptor
+                }
+            }
         }
     }
 }
