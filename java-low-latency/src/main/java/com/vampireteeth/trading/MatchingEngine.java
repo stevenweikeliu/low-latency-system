@@ -71,7 +71,9 @@ public class MatchingEngine {
 
     /**
      * @param logger trade logger to use, or {@code null} to create the default 128 MB journal logger
-     *               on the same affinity thread factory as the pipeline threads.
+     *               on the same affinity thread factory as the pipeline threads. The engine takes
+     *               ownership of a non-null logger and calls its {@code shutDown()} in
+     *               {@link #shutDown()}; do not pass a logger shared with another engine.
      */
     public MatchingEngine(int orderBufferSize, EventHandler<OrderEvent> orderEventHandler, TradeLogger logger) throws Exception {
         // Automatically assigns each new Disruptor handler thread to a distinct physical core on the same CPU socket

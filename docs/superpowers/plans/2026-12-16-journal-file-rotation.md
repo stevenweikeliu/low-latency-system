@@ -1,10 +1,12 @@
 # Journal File Rotation (A/B + rotator) Implementation Plan
 
+> **Status:** Tasks 1–3 (lock/condition handoff) were **superseded by Task 4** (lock-free handoff); Task 4's `getAndSet` handoff was itself refined by **Task 5** (publish-only `next`, padded `Handoff`, backoff, close guard). The spec is the current design; Tasks 1–3 are kept only as history.
+>
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Move journal rotation I/O off the append path by keeping two mapped files (current A, next B) and a rotator thread that prepares B and force-closes the retired A.
 
-**Architecture:** `MemoryMappedFileJournaler` owns a `volatile MappedFile current`. A rotator thread publishes a pre-opened/mapped `next`, then waits for `current` to be retired, force-closes it, and opens the following generation as the new `next`. `appendMessage` swaps two references and resets the offset; if B is not ready it parks until it is. No force, unmap, close, open or map runs on the append thread.
+**Architecture:** `MemoryMappedFileJournaler` owns an appender-only `MappedFile current`. A rotator thread publishes a pre-opened/mapped `next` into a padded `Handoff` holder, then waits for the appender to publish the retired file, force-closes it, and opens the following generation as the new `next`. `appendMessage` swaps two references and resets the offset; if B is not ready it spins with `Thread.onSpinWait()` until it is. No lock, no RMW, and no force/unmap/close/open/map runs on the append thread.
 
 **Tech Stack:** Java 25, `java.lang.foreign.Arena`/`MemorySegment`, `java.nio.channels.FileChannel`, `net.openhft:affinity` thread factory, JUnit 5 + AssertJ, Gradle Kotlin DSL.
 
@@ -492,3 +494,29 @@ Expected: BUILD SUCCESSFUL, 42 tests, 0 failures; `trading-journal.bin` mtime un
 git add src/main/java/com/vampireteeth/trading/MemoryMappedFileJournaler.java src/main/java/com/vampireteeth/trading/ZeroAllocationTradeLogger.java src/test/java/com/vampireteeth/trading/JournalReplayerTest.java AGENTS.md
 git commit -m "replace the journal rotation lock with lock-free handoff slots"
 ```
+
+---
+
+### Task 5: Final review fixes — publish-only `next`, padded handoff, backoff, closed guard
+
+**Files:**
+- Modify: `src/main/java/com/vampireteeth/trading/MemoryMappedFileJournaler.java`
+- Modify: `src/main/java/com/vampireteeth/trading/JournalReplayer.java`
+- Modify: `src/main/java/com/vampireteeth/trading/MatchingEngine.java` (javadoc)
+- Modify: `AGENTS.md`, `.gitignore`, spec/plan
+- Test: `src/test/java/com/vampireteeth/trading/JournalReplayerTest.java`
+
+**Interfaces:**
+- `Handoff` holder holds the two slots on a padded line, away from `writeOffset`.
+- `NEXT` is publish-only: `NEXT.setRelease(handoff, prepared)` / `getAcquire(handoff)` compared to `current`; the appender never clears it.
+- `RETIRED` is written `setRelease` and taken `getAcquire` + `setRelease(null)`.
+- `appendMessage` throws `IllegalStateException("Journal closed")` (or the rotation failure) when `!running`; `close()` must not race appends, is idempotent, and rethrows a failed unmap.
+- Rotator spins 1024 iterations on `retired`, then `LockSupport.parkNanos(1)`.
+- `close()` closes each distinct file once (`next` normally equals `current` now).
+- `replayAll(base)` scans the directory for the roll instead of stopping at a missing generation.
+- Constructor rejects a directory base path; `forceSync()` removed; `failRotation` best-effort closes `retired`.
+
+- [x] Tests added (three RED before code): `rotationNeverRunsOnTheAppendThread`, `rejectsAppendsAfterClose`, `rejectsADirectoryAsTheJournalPath`, `replaysLaterGenerationsWhenAGenerationIsMissing`.
+- [x] Implementation, docs, `.gitignore`.
+- [x] Verify: `./gradlew clean build compileJmhJava --rerun-tasks` → BUILD SUCCESSFUL, 46 tests, 0 failures.
+- [x] Commit `final review fixes: publish-only next, padded handoff, backoff, closed guard`.

@@ -45,7 +45,7 @@ public final class JournalReplayer {
     }
 
     /**
-     * Replays a whole roll: the base file plus {@code base.1}, {@code base.2}, ... in
+     * Replays a whole roll: every file whose name is the base name or {@code base.<n>}, in
      * generation order. A directory argument replays every file in it in the same order.
      */
     public void replayAll(Path baseOrDirectory) throws IOException {
@@ -62,19 +62,22 @@ public final class JournalReplayer {
             return files;
         }
 
+        // Scan the directory instead of stopping at the first missing generation: a deleted
+        // generation must not hide the ones after it.
         List<Path> files = new ArrayList<>();
-        if (Files.exists(baseOrDirectory)) {
-            files.add(baseOrDirectory);
+        Path parent = baseOrDirectory.toAbsolutePath().getParent();
+        String baseName = baseOrDirectory.getFileName().toString();
+        if (parent != null && Files.isDirectory(parent)) {
+            try (Stream<Path> listing = Files.list(parent)) {
+                listing.filter(Files::isRegularFile)
+                        .filter(file -> rollBaseName(file.getFileName().toString()).equals(baseName))
+                        .forEach(files::add);
+            }
         }
-        for (int generation = 1; Files.exists(rolledPath(baseOrDirectory, generation)); generation++) {
-            files.add(rolledPath(baseOrDirectory, generation));
-        }
+        files.sort(Comparator.comparingInt(
+                file -> generationOf(file.getFileName().toString())));
         requireNotEmpty(files, baseOrDirectory);
         return files;
-    }
-
-    private static Path rolledPath(Path base, int generation) {
-        return Path.of(base.toString() + "." + generation);
     }
 
     private static void requireNotEmpty(List<Path> files, Path path) throws IOException {

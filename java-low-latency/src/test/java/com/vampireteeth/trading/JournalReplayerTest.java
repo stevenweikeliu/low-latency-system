@@ -574,6 +574,110 @@ class JournalReplayerTest {
         assertThat(threads).hasSizeGreaterThanOrEqualTo(2); // drain agent + rotator
     }
 
+    @Test
+    @Timeout(5)
+    void rotationNeverRunsOnTheAppendThread() throws Exception {
+        Path base = tempDir.resolve("sync-rotation.bin");
+        ThreadFactory neverStarts = runnable -> new Thread(runnable, "never-started") {
+            @Override
+            public synchronized void start() {
+                // Deliberately does not run: an append must never fall back to rotation I/O.
+            }
+        };
+
+        try (Arena arena = Arena.ofShared()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler =
+                         new MemoryMappedFileJournaler(src, base, 80L, neverStarts)) {
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L)); // A is now exactly full
+
+                var outcome = new CompletableFuture<Throwable>();
+                Thread appender = new Thread(() -> {
+                    try {
+                        append(journaler, src, exec(3L, 103L, 1_000_300L, 3L));
+                        outcome.complete(null);
+                    } catch (Throwable t) {
+                        outcome.complete(t);
+                    }
+                }, "third-append");
+                appender.setDaemon(true);
+                appender.start();
+
+                appender.join(200);
+                assertThat(appender.isAlive())
+                        .as("append must block instead of rotating synchronously")
+                        .isTrue();
+                assertThat(tempDir.resolve("sync-rotation.bin.1"))
+                        .as("no rotation may happen on the append thread")
+                        .doesNotExist();
+
+                journaler.beginClose();
+                journaler.close();
+                assertThat(outcome.get(2, TimeUnit.SECONDS))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("Journal closed");
+            }
+        }
+    }
+
+    @Test
+    void rejectsAppendsAfterClose() throws Exception {
+        Path base = tempDir.resolve("closed.bin");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 4096L);
+            journaler.close();
+            journaler.close(); // idempotent
+
+            assertThatThrownBy(() -> append(journaler, src, exec(1L, 101L, 1_000_100L, 1L)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Journal closed");
+        }
+    }
+
+    @Test
+    void rejectsADirectoryAsTheJournalPath() throws Exception {
+        Path directory = Files.createDirectory(tempDir.resolve("journal-dir"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            assertThatThrownBy(() -> {
+                try (MemoryMappedFileJournaler ignored =
+                             new MemoryMappedFileJournaler(src, directory, 4096L)) {
+                    // expected to be rejected before a journal is opened
+                }
+            }).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void replaysLaterGenerationsWhenAGenerationIsMissing() throws Exception {
+        Path base = tempDir.resolve("gap.bin");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler first = new MemoryMappedFileJournaler(src, base, 80L)) {
+                append(first, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(first, src, exec(2L, 102L, 1_000_200L, 2L));
+                awaitExists(tempDir.resolve("gap.bin.1")); // the empty generation to delete later
+            }
+            // .1 exists, so this run starts at .2 while .1 stays empty.
+            try (MemoryMappedFileJournaler second = new MemoryMappedFileJournaler(src, base, 80L)) {
+                append(second, src, exec(3L, 103L, 1_000_300L, 3L));
+                append(second, src, exec(4L, 104L, 1_000_400L, 4L));
+            }
+        }
+        Files.delete(tempDir.resolve("gap.bin.1")); // the gap must not hide .2
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(base);
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n"
+                        + "ORDER_EXECUTED,3,103,1000300,3,,,\n"
+                        + "ORDER_EXECUTED,4,104,1000400,4,,,\n");
+    }
+
     // --- Fixtures: journals are written through the production writer ---
 
     private record Entry(int type, long[] fields) {
