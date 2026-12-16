@@ -69,7 +69,7 @@ publishOrder(...)  ──►  Order Ring (Disruptor, ProducerType.SINGLE, BusySp
         LogDrainingAgent (AgentRunner on the affinity thread factory)
                 │  memcpy each message
                 ▼
-        MemoryMappedFileJournaler → trading-journal.bin (128 MB, mapped, wraps on overflow)
+        MemoryMappedFileJournaler → trading-journal.bin (128 MB, mapped, rolls to a new generation)
 ```
 
 Important details:
@@ -78,9 +78,9 @@ Important details:
   and your handler must not assume they see a stable event after the batch (see *Event reuse*).
 - `TradeLoggingHandler` calls `logger.logExecution` / `logOrderNew` / `logSelfTradeRejected` /
   `logOrderCancelled` depending on `resultType(i)`.
-- The journal uses `MemorySegment.copy` (memcpy) and only `force()`s on `close()`. There is no
-  periodic fsync task. When the mapped file is full, `writeOffset` resets to 0 and old records
-  are silently overwritten.
+- The journal uses `MemorySegment.copy` (memcpy) and only `force()`s on `close()` and when a
+  generation is retired. There is no periodic fsync task. When the mapped file is full, a new
+  generation is created instead; nothing is ever overwritten.
 - The concrete trade output is `OrderEvent` result slots (and the binary journal).
 
 ---
@@ -250,8 +250,8 @@ Domain invariants that must not regress:
 
 ## Trade journal
 
-`MessageLayout` defines a 4-byte header (`short msgTypeId`, `short length`) and 8-byte-aligned
-records built on 64-byte "messages":
+`MessageLayout` defines a 4-byte record header (`short msgTypeId`, `short length`) and
+8-byte-aligned records built on 64-byte "messages":
 
 | type | id | fields (all 8-byte longs) | len |
 |---|---|---|---|
@@ -260,14 +260,48 @@ records built on 64-byte "messages":
 | ORDER_CANCELLED | 3 | seq, orderId, reason | 24 |
 | ORDER_NEW | 4 | seq, orderId, price, quantity | 32 |
 
-`MemoryMappedFileJournaler` is single-writer: it writes into a 128 MB `READ_WRITE` mapping of
-`trading-journal.bin` in the working directory, wraps to offset 0 when full, and exposes
-`forceSync()` (currently only called from `close()`).
+`MemoryMappedFileJournaler` is single-writer and appends 8-byte-aligned records to a 128 MB
+`READ_WRITE` mapping. Rotation is double-buffered: the appender holds the current file **A**
+while a rotator thread keeps **B**, the next generation (`<base>.1`, `.2`, ...), pre-opened and
+mapped. When the next record does not fit, `appendMessage` makes B current, resets the offset
+and hands A to the rotator; it never forces, unmaps, closes, opens or maps anything itself. The
+rotator force-closes the retired A and then prepares the following file as the new B. The two
+handoff slots (`next` and `retired`) live in a padded `Handoff` holder, so the appender's
+per-record `writeOffset` line and the rotator's slots cannot false-share. `next` is publish-only:
+the rotator writes it with `setRelease`, the appender reads it with `getAcquire` and compares it
+with `current` — the appender never clears it, so there is no lock, no CAS and no RMW on the
+append path. `retired` is written by the appender and taken by the rotator.
+
+If B is not ready yet, `appendMessage` spins with `Thread.onSpinWait()` (unbounded while the
+journal is open) — the drain thread stalls, the Agrona ring fills, and `tryClaim` drops are
+counted; the matching thread never blocks. The rotator's own wait for `retired` spins briefly
+then `LockSupport.parkNanos(1)`, so it does not hold a core between generations. A rotator
+failure is recorded and the next swap throws `IllegalStateException` instead of spinning
+forever (the drain agent's `onError` swallows it, as before). Generations are opened with
+`CREATE_NEW`, so an existing file is never overwritten, and a directory at the base path is
+rejected in the constructor.
+
+On open the journaler scans the directory and starts at the next unused generation, so a restart
+never appends to or clobbers an earlier run. All files are extended to the full capacity (sparse
+where the filesystem allows), so the zero-filled tail of the newest file is the end marker. The
+rotator runs on the `ThreadFactory` passed by `ZeroAllocationTradeLogger`, i.e. the pipeline's
+affinity factory, so it gets its own pinned core. `shutDown()` calls `journaler.beginClose()`
+before stopping the drain agent, so a spinning appender cannot block shutdown; `close()` joins
+the rotator without a timeout, then force-closes anything still mapped (a failed unmap is
+rethrown after trying all files). `close()` is idempotent and must not be called while another
+thread is appending. Each engine start (every `Main` run, every JMH trial) leaves a new
+`trading-journal.bin[.N]`; old generations accumulate until you delete them (`.gitignore` covers
+`trading-journal.bin*` and `trading-journal.csv`). A pre-existing file at the base path is treated
+as generation 0, so the next run writes `.1` rather than overwriting it.
+
+`MatchingEngine` has a constructor taking a `TradeLogger`; use it in tests to inject a
+recording/no-op logger instead of letting the engine create the default 128 MB journal in the
+working directory. Passing `null` builds the default logger on the pipeline's affinity factory.
 
 `ZeroAllocationTradeLogger` encodes on the matching thread with `tryClaim`/`commit` and counts
 drops in `droppedLogCount` (`getDroppedLogCount()`). The drain agent runs `read(handler, 64)`
-in a `BusySpinIdleStrategy` `AgentRunner` started via `start()`. `shutDown()` closes the runner
-and the journaler.
+in a `BusySpinIdleStrategy` `AgentRunner` started via `start()`. `shutDown()` calls
+`journaler.beginClose()`, closes the runner, then closes the journaler.
 
 `JournalReplayer` maps an existing journal `READ_ONLY` and prints one CSV row per record to an
 `Appendable` (`main` uses stdout):
@@ -279,9 +313,13 @@ ORDER_CANCELLED,31,7001,,,,,3
 ```
 
 Columns that do not apply to a record type are empty (a self-trade puts the incoming id in
-`orderId`). Replay stops at the first zero header (the zero-filled tail of the pre-allocated
+`orderId`). Replay stops at the first zero header (the zero-filled tail of the preallocated
 file) and throws `IOException` on an unknown type, a payload length that does not match the
-type, or a record that runs past EOF. Run it with
+type, or a record that runs past EOF. `replay(Path)` reads one file; `replayAll(Path)` reads a
+whole roll in generation order (base, `.1`, `.2`, ...) by scanning the directory for that roll's
+files, so a deleted generation does not hide later ones. Given a directory, `replayAll` picks
+up only journal-looking files (`*.bin` or `<name>.<n>`) and sorts them by base name, then numeric
+generation — lexical order would put `.10` before `.2`. Run it with
 `java -cp build/libs/java-low-latency-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.JournalReplayer trading-journal.bin`.
 
 ---
@@ -291,12 +329,22 @@ type, or a record that runs past EOF. Run it with
 - `MatchingEngineTest` — drives the real engine end to end: starts it, publishes orders,
   `Thread.sleep(50)`, inspects collected results and `engine.getBook(0)`. Covers resting,
   crossing both directions, partial fills on both sides, and two self-trade cases.
-  The handler callback stores `OrderEvent` references in an `ArrayDeque`; keep that in mind
-  before adding assertions on later events.
+  Injects a `RecordingLogger` so the suite never writes `trading-journal.bin`. Note each
+  `ZeroAllocationOrderBook` preallocates 256 MB of `PriceLevel` segments, so don't create two
+  engines at once in a test (the 512 MB direct-memory cap). The handler callback stores
+  `OrderEvent` references in an `ArrayDeque`; keep that in mind before asserting on later events.
 - `BitSet3LevelIndexPriceBookTest` — direct bitmap insert/remove/best-price tests.
 - `JournalReplayerTest` — fixtures are written through the real `MemoryMappedFileJournaler`, so
   header/alignment come from production code; asserts the exact CSV for each record type, the
-  multi-record stride, and the `IOException` cases (unknown type, wrong length, past EOF).
+  multi-record stride, roll-on-overflow into `<base>.1`, whole-roll replay, new-file-per-open,
+  numeric (not lexical) generation ordering, directory filtering, replay across a deleted
+  generation, and the `IOException` cases. Rotation tests cover the pre-created next file,
+  spinning when it is late (slow rotator factory), the never-started rotator proving no
+  rotation I/O happens in `appendMessage`, multiple swaps, exact-fit boundaries, stopping the
+  rotator on close, the closed guard, a directory base path, fail-fast on a rotator error, and
+  the logger thread factory. `replaysRecordsWrittenByTheProductionTradeLogger` drives
+  `ZeroAllocationTradeLogger` end to end so writer and reader field order are checked against
+  each other.
 
 When adding matching behaviour (cancel, replace, rejects), prefer tests at the
 `MatchingEngine` level, in the existing style, since the book API alone cannot express them.

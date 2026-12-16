@@ -35,3 +35,7 @@ out/
 
 ### VS Code ###
 .vscode/
+
+### Trade journal artifacts ###
+trading-journal.bin*
+trading-journal.csv

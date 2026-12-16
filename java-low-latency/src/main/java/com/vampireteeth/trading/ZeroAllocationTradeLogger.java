@@ -96,7 +96,7 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
         this.ringBufferSegment = MemorySegment.ofBuffer(directBuffer);
         this.ringBuffer = new OneToOneRingBuffer(offHeapBuffer);
         this.threadFactory = threadFactory;
-        this.journaler = new MemoryMappedFileJournaler(this.ringBufferSegment, journalPath, (1L<<27) /*128MB*/);
+        this.journaler = new MemoryMappedFileJournaler(this.ringBufferSegment, journalPath, (1L<<27) /*128MB*/, threadFactory);
         this.journalingMessageHandler = new JournalingMessageHandler(journaler);
         var logDrainer = new LogDrainingAgent(ringBuffer, journalingMessageHandler);
         var idleStrategy = new BusySpinIdleStrategy();
@@ -189,6 +189,8 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
 
     @Override
     public void shutDown() {
+        // Unblock a drain thread that is spinning for the next journal file before waiting on it.
+        journaler.beginClose();
         logDrainerRunner.close();
         try {
             journaler.close();

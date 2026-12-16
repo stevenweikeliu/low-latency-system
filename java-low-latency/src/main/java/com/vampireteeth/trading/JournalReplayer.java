@@ -5,8 +5,13 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
 
 public final class JournalReplayer {
 
@@ -24,16 +29,122 @@ public final class JournalReplayer {
 
     public static void main(String[] args) throws IOException {
         if (args.length != 1) {
-            System.err.println("Usage: JournalReplayer <journal-file>");
+            System.err.println("Usage: JournalReplayer <journal-file-or-directory>");
             System.exit(2);
             return;
         }
-        new JournalReplayer(System.out).replay(Path.of(args[0]));
+        new JournalReplayer(System.out).replayAll(Path.of(args[0]));
     }
 
+    /**
+     * Replays one journal file.
+     */
     public void replay(Path journal) throws IOException {
         out.append(CSV_HEADER).append('\n');
+        replayFile(journal);
+    }
 
+    /**
+     * Replays a whole roll: every file whose name is the base name or {@code base.<n>}, in
+     * generation order. A directory argument replays every file in it in the same order.
+     */
+    public void replayAll(Path baseOrDirectory) throws IOException {
+        out.append(CSV_HEADER).append('\n');
+        for (Path file : rollFiles(baseOrDirectory)) {
+            replayFile(file);
+        }
+    }
+
+    private static List<Path> rollFiles(Path baseOrDirectory) throws IOException {
+        if (Files.isDirectory(baseOrDirectory)) {
+            List<Path> files = filesInGenerationOrder(baseOrDirectory);
+            requireNotEmpty(files, baseOrDirectory);
+            return files;
+        }
+
+        // Scan the directory instead of stopping at the first missing generation: a deleted
+        // generation must not hide the ones after it.
+        List<Path> files = new ArrayList<>();
+        Path parent = baseOrDirectory.toAbsolutePath().getParent();
+        String baseName = baseOrDirectory.getFileName().toString();
+        if (parent != null && Files.isDirectory(parent)) {
+            try (Stream<Path> listing = Files.list(parent)) {
+                listing.filter(Files::isRegularFile)
+                        .filter(file -> rollBaseName(file.getFileName().toString()).equals(baseName))
+                        .forEach(files::add);
+            }
+        }
+        files.sort(Comparator.comparingInt(
+                file -> generationOf(file.getFileName().toString())));
+        requireNotEmpty(files, baseOrDirectory);
+        return files;
+    }
+
+    private static void requireNotEmpty(List<Path> files, Path path) throws IOException {
+        if (files.isEmpty()) {
+            throw new IOException("No journal files found at " + path);
+        }
+    }
+
+    private static List<Path> filesInGenerationOrder(Path directory) throws IOException {
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> listing = Files.list(directory)) {
+            listing.filter(Files::isRegularFile)
+                    .filter(file -> looksLikeJournal(file.getFileName().toString()))
+                    .forEach(files::add);
+        }
+        files.sort(Comparator
+                .comparing((Path file) -> rollBaseName(file.getFileName().toString()))
+                .thenComparingInt(file -> generationOf(file.getFileName().toString())));
+        return files;
+    }
+
+    /**
+     * Directory replay only picks up journal files: {@code *.bin} or a rolled {@code <name>.<n>}.
+     * Anything else (CSV dumps, notes) is left alone.
+     */
+    private static boolean looksLikeJournal(String fileName) {
+        return fileName.endsWith(".bin")
+                || (fileName.lastIndexOf('.') > 0
+                    && isDigits(fileName.substring(fileName.lastIndexOf('.') + 1)));
+    }
+
+    private static String rollBaseName(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        if (dot > 0 && isDigits(fileName.substring(dot + 1))) {
+            return fileName.substring(0, dot);
+        }
+        return fileName;
+    }
+
+    private static int generationOf(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        if (dot > 0) {
+            String suffix = fileName.substring(dot + 1);
+            if (isDigits(suffix)) {
+                try {
+                    return Integer.parseInt(suffix);
+                } catch (NumberFormatException e) {
+                    return Integer.MAX_VALUE;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static boolean isDigits(String value) {
+        if (value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (!Character.isDigit(value.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void replayFile(Path journal) throws IOException {
         try (FileChannel channel = FileChannel.open(journal, StandardOpenOption.READ);
              Arena arena = Arena.ofConfined()) {
             long size = channel.size();
