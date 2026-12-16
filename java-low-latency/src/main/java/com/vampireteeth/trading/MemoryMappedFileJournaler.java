@@ -33,6 +33,7 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
     private final Condition retiredReady = handoff.newCondition();
     private final Thread rotator;
     private volatile boolean running = true;
+    private volatile Throwable rotatorFailure;
 
     // Handoff slots: the appender takes `next` and publishes the old file as `retired`.
     private MappedFile next;
@@ -102,6 +103,10 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         handoff.lock();
         try {
             while (next == null) {
+                Throwable failure = rotatorFailure;
+                if (failure != null) {
+                    throw new IllegalStateException("Journal rotation failed", failure);
+                }
                 if (!running) {
                     throw new IllegalStateException("Journal closed");
                 }
@@ -132,8 +137,22 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                 }
                 old.close();
             }
-        } catch (Exception e) {
-            throw new IllegalStateException("Journal rotation failed", e);
+        } catch (Throwable failure) {
+            failRotation(failure);
+        }
+    }
+
+    /**
+     * Records the failure and wakes the appender so it throws instead of parking forever.
+     */
+    private void failRotation(Throwable failure) {
+        rotatorFailure = failure;
+        running = false;
+        handoff.lock();
+        try {
+            nextReady.signalAll();
+        } finally {
+            handoff.unlock();
         }
     }
 
@@ -296,12 +315,12 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         }
 
         if (leftoverNext != null) {
-            leftoverNext.close();
+            closeQuietly(leftoverNext);
         }
         if (leftoverRetired != null) {
-            leftoverRetired.close();
+            closeQuietly(leftoverRetired);
         }
-        current.close();
+        closeQuietly(current);
     }
 
     private static final class MappedFile {

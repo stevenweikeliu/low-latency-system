@@ -15,6 +15,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -407,6 +408,37 @@ class JournalReplayerTest {
                 .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
                         + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
                         + "ORDER_EXECUTED,2,102,1000200,2,,,\n");
+    }
+
+    @Test
+    @Timeout(5)
+    void throwsInsteadOfParkingForeverWhenTheRotatorCannotPrepareTheNextFile() throws Exception {
+        Path base = tempDir.resolve("broken.bin");
+        try (Arena arena = Arena.ofShared()) { // the fifth append runs on its own thread
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 80L)) {
+                Files.createDirectory(tempDir.resolve("broken.bin.2")); // generation 2 cannot be opened
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+                append(journaler, src, exec(3L, 103L, 1_000_300L, 3L)); // swap to .1; rotator fails on .2
+                append(journaler, src, exec(4L, 104L, 1_000_400L, 4L)); // fills .1
+
+                // Parking ignores interrupts, so a direct call would hang the test thread on RED.
+                var outcome = new CompletableFuture<Throwable>();
+                Thread appender = new Thread(() -> {
+                    try {
+                        append(journaler, src, exec(5L, 105L, 1_000_500L, 5L));
+                        outcome.complete(null);
+                    } catch (Throwable t) {
+                        outcome.complete(t);
+                    }
+                }, "fifth-append");
+                appender.setDaemon(true);
+                appender.start();
+
+                assertThat(outcome.get(2, TimeUnit.SECONDS)).isInstanceOf(IllegalStateException.class);
+            }
+        }
     }
 
     // --- Fixtures: journals are written through the production writer ---
