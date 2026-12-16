@@ -1,6 +1,7 @@
 package com.vampireteeth.trading;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
@@ -14,6 +15,9 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -181,6 +185,230 @@ class JournalReplayerTest {
                         + "ORDER_NEW,10,8001,1999800,120,,,\n");
     }
 
+    @Test
+    void rollsIntoANewFileWhenTheCurrentFileIsFull() throws Exception {
+        // Capacity 80 holds two 40-byte ORDER_EXECUTED records; the third rolls to roll.bin.1.
+        Path base = tempDir.resolve("roll.bin");
+        appendEntries(base, 80L,
+                exec(1L, 101L, 1_000_100L, 1L),
+                exec(2L, 102L, 1_000_200L, 2L),
+                exec(3L, 103L, 1_000_300L, 3L));
+
+        Path rolled = tempDir.resolve("roll.bin.1");
+        assertThat(base).exists();
+        assertThat(rolled).exists();
+
+        var first = new StringBuilder();
+        new JournalReplayer(first).replay(base);
+        assertThat(first.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n");
+
+        var second = new StringBuilder();
+        new JournalReplayer(second).replay(rolled);
+        assertThat(second.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,3,103,1000300,3,,,\n");
+    }
+
+    @Test
+    void replaysTheWholeRollInGenerationOrder() throws Exception {
+        Path base = tempDir.resolve("whole-roll.bin");
+        appendEntries(base, 80L,
+                exec(1L, 101L, 1_000_100L, 1L),
+                exec(2L, 102L, 1_000_200L, 2L),
+                exec(3L, 103L, 1_000_300L, 3L));
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(base);
+
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n"
+                        + "ORDER_EXECUTED,3,103,1000300,3,,,\n");
+    }
+
+    @Test
+    void startsANewFileOnEveryOpenWithoutOverwritingThePreviousRun() throws Exception {
+        Path base = tempDir.resolve("runs.bin");
+        appendEntries(base, 4096L, newOrder(1L, 101L, 1_999_800L, 10L));
+        appendEntries(base, 4096L, newOrder(2L, 102L, 2_000_200L, 20L));
+
+        assertThat(tempDir.resolve("runs.bin.1")).exists();
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(base);
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_NEW,1,101,1999800,10,,,\n"
+                        + "ORDER_NEW,2,102,2000200,20,,,\n");
+    }
+
+    @Test
+    void ordersRolledFilesNumericallyRatherThanLexically() throws Exception {
+        Path base = tempDir.resolve("many.bin");
+        for (int i = 1; i <= 11; i++) {
+            appendEntries(base, 4096L, newOrder(i, 1_000L + i, 1_999_800L, 10L));
+        }
+        assertThat(tempDir.resolve("many.bin.10")).exists();
+
+        var expected = new StringBuilder(
+                "type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n");
+        for (int i = 1; i <= 11; i++) {
+            expected.append("ORDER_NEW,").append(i).append(',')
+                    .append(1_000L + i).append(",1999800,10,,,\n");
+        }
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(tempDir); // directory: baseName + numeric generation sort
+        assertThat(out.toString()).isEqualTo(expected.toString());
+    }
+
+    @Test
+    void ignoresUnrelatedFilesWhenReplayingADirectory() throws Exception {
+        appendEntries(tempDir.resolve("roll.bin"), 4096L,
+                newOrder(1L, 101L, 1_999_800L, 10L),
+                newOrder(2L, 102L, 2_000_200L, 20L));
+        Files.writeString(tempDir.resolve("trading-journal.csv"), "not a journal");
+        Files.writeString(tempDir.resolve("README.txt"), "notes");
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(tempDir);
+
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_NEW,1,101,1999800,10,,,\n"
+                        + "ORDER_NEW,2,102,2000200,20,,,\n");
+    }
+
+    @Test
+    void rejectsAMissingJournalPath() {
+        var out = new StringBuilder();
+        assertThatThrownBy(() -> new JournalReplayer(out).replayAll(tempDir.resolve("does-not-exist.bin")))
+                .isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void preparesTheNextFileOnStart() throws Exception {
+        Path base = tempDir.resolve("prep.bin");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 4096L)) {
+                awaitExists(tempDir.resolve("prep.bin.1"));
+                assertThat(tempDir.resolve("prep.bin.2")).doesNotExist();
+            }
+        }
+    }
+
+    @Test
+    void closeStopsTheRotator() throws Exception {
+        Path base = tempDir.resolve("closing.bin");
+        var threads = new CopyOnWriteArrayList<Thread>();
+        ThreadFactory factory = runnable -> {
+            Thread thread = new Thread(runnable, "test-rotator");
+            thread.setDaemon(true);
+            threads.add(thread);
+            return thread;
+        };
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler =
+                         new MemoryMappedFileJournaler(src, base, 80L, factory)) {
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+                append(journaler, src, exec(3L, 103L, 1_000_300L, 3L)); // forces a rotation
+            }
+        }
+
+        assertThat(threads).hasSize(1).allMatch(thread -> !thread.isAlive());
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(base);
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n"
+                        + "ORDER_EXECUTED,3,103,1000300,3,,,\n");
+    }
+
+    @Test
+    @Timeout(5)
+    void backpressuresWhenTheNextFileIsNotReadyYet() throws Exception {
+        Path base = tempDir.resolve("slow-next.bin");
+        ThreadFactory slowFactory = runnable -> {
+            Thread thread = new Thread(() -> {
+                try {
+                    Thread.sleep(300); // hold B back while the appender fills A
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                runnable.run();
+            }, "slow-rotator");
+            thread.setDaemon(true);
+            return thread;
+        };
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler =
+                         new MemoryMappedFileJournaler(src, base, 80L, slowFactory)) {
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+                append(journaler, src, exec(3L, 103L, 1_000_300L, 3L)); // must park, not fail
+            }
+        }
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(base);
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n"
+                        + "ORDER_EXECUTED,3,103,1000300,3,,,\n");
+    }
+
+    @Test
+    void writesAcrossMultipleSwapsWhileTheRotatorCatchesUp() throws Exception {
+        Path base = tempDir.resolve("many-swaps.bin");
+        appendEntries(base, 80L,
+                exec(1L, 101L, 1_000_100L, 1L),
+                exec(2L, 102L, 1_000_200L, 2L),
+                exec(3L, 103L, 1_000_300L, 3L),
+                exec(4L, 104L, 1_000_400L, 4L),
+                exec(5L, 105L, 1_000_500L, 5L));
+
+        assertThat(tempDir.resolve("many-swaps.bin.2")).exists();
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(base);
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n"
+                        + "ORDER_EXECUTED,3,103,1000300,3,,,\n"
+                        + "ORDER_EXECUTED,4,104,1000400,4,,,\n"
+                        + "ORDER_EXECUTED,5,105,1000500,5,,,\n");
+    }
+
+    @Test
+    void doesNotSwapWhenTheLastRecordFitsExactly() throws Exception {
+        Path base = tempDir.resolve("exact.bin");
+        appendEntries(base, 80L,
+                exec(1L, 101L, 1_000_100L, 1L),
+                exec(2L, 102L, 1_000_200L, 2L));
+
+        assertThat(tempDir.resolve("exact.bin.2")).doesNotExist();
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(base);
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n");
+    }
+
     // --- Fixtures: journals are written through the production writer ---
 
     private record Entry(int type, long[] fields) {
@@ -208,17 +436,35 @@ class JournalReplayerTest {
 
     private Path writeJournal(String name, Entry... entries) throws Exception {
         Path file = tempDir.resolve(name);
+        appendEntries(file, 4096L, entries);
+        return file;
+    }
+
+    private void appendEntries(Path file, long capacityBytes, Entry... entries) throws Exception {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, file, 4096L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, file, capacityBytes)) {
                 for (Entry entry : entries) {
-                    for (int i = 0; i < entry.fields().length; i++) {
-                        src.set(ValueLayout.JAVA_LONG, i * 8L, entry.fields()[i]);
-                    }
-                    journaler.appendMessage(entry.type(), 0L, entry.fields().length * 8L);
+                    append(journaler, src, entry);
                 }
             }
         }
-        return file;
+    }
+
+    private static void append(MemoryMappedFileJournaler journaler, MemorySegment src, Entry entry) {
+        for (int i = 0; i < entry.fields().length; i++) {
+            src.set(ValueLayout.JAVA_LONG, i * 8L, entry.fields()[i]);
+        }
+        journaler.appendMessage(entry.type(), 0L, entry.fields().length * 8L);
+    }
+
+    private static void awaitExists(Path path) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!Files.exists(path)) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("Timed out waiting for " + path);
+            }
+            Thread.sleep(5);
+        }
     }
 }
