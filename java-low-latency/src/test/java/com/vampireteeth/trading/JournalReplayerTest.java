@@ -441,6 +441,27 @@ class JournalReplayerTest {
         }
     }
 
+    @Test
+    void startsTheRotatorOnTheLoggerThreadFactory() throws Exception {
+        var threads = new CopyOnWriteArrayList<Thread>();
+        ThreadFactory factory = runnable -> {
+            Thread thread = new Thread(runnable, "logger-factory");
+            thread.setDaemon(true);
+            threads.add(thread);
+            return thread;
+        };
+        Path journal = tempDir.resolve("factory.bin");
+        var logger = new ZeroAllocationTradeLogger(factory, journal);
+        try {
+            logger.start();
+            awaitExists(tempDir.resolve("factory.bin.1"));
+        } finally {
+            logger.shutDown();
+        }
+
+        assertThat(threads).hasSizeGreaterThanOrEqualTo(2); // drain agent + rotator
+    }
+
     // --- Fixtures: journals are written through the production writer ---
 
     private record Entry(int type, long[] fields) {
