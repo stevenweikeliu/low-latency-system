@@ -5,7 +5,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Queue;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static com.vampireteeth.trading.OrderBook.ticks;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,11 +16,13 @@ class MatchingEngineTest {
 
     private MatchingEngine engine;
     private Queue<OrderEvent> trades;
+    private RecordingLogger logger;
 
     @BeforeEach
     void setUp() throws Exception {
         trades = new ArrayDeque<>();
-        engine = new MatchingEngine(1024, this::enqueue);
+        logger = new RecordingLogger();
+        engine = new MatchingEngine(1024, this::enqueue, logger);
         engine.setUpOrderBook(0, ticks(195.00))
                 .start();
     }
@@ -143,6 +147,63 @@ class MatchingEngineTest {
         var book = engine.getBook(0);
         assertThat(book.bestAsk()).isEqualTo(ticks(199.98));
         assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+    }
+
+    @Test
+    void routesTradeLogsToTheInjectedLogger() {
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, 1, 0);  // rests
+        engine.publishOrder(2, 200, 0, ticks(201.02), 100, 0, 0);  // fills order 1
+        sleep(50);
+
+        assertThat(logger.calls)
+                .anyMatch(call -> call.equals("logOrderNew seq=0 orderId=1"))
+                .anyMatch(call -> call.startsWith("logExecution ") && call.contains("orderId=1"));
+    }
+
+    private static final class RecordingLogger implements TradeLogger {
+        private final List<String> calls = new CopyOnWriteArrayList<>();
+
+        @Override
+        public boolean logExecution(long seq, long orderId, long price, long quantity) {
+            calls.add("logExecution seq=" + seq + " orderId=" + orderId);
+            return true;
+        }
+
+        @Override
+        public boolean logSelfTradeRejected(long seq, long incomingOrderId, long restingOrderId, long clientId) {
+            calls.add("logSelfTradeRejected");
+            return true;
+        }
+
+        @Override
+        public boolean logOrderCancelled(long seq, long orderId, long reasonCode) {
+            calls.add("logOrderCancelled");
+            return true;
+        }
+
+        @Override
+        public boolean logOrderNew(long seq, long orderId, long price, long quantity) {
+            calls.add("logOrderNew seq=" + seq + " orderId=" + orderId);
+            return true;
+        }
+
+        @Override
+        public int drainLogs() {
+            return 0;
+        }
+
+        @Override
+        public long getDroppedLogCount() {
+            return 0;
+        }
+
+        @Override
+        public void start() {
+        }
+
+        @Override
+        public void shutDown() {
+        }
     }
 
     @Test

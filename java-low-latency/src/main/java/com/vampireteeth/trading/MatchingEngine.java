@@ -66,7 +66,14 @@ public class MatchingEngine {
     }
 
     public MatchingEngine(int orderBufferSize, EventHandler<OrderEvent> orderEventHandler) throws Exception {
+        this(orderBufferSize, orderEventHandler, null);
+    }
 
+    /**
+     * @param logger trade logger to use, or {@code null} to create the default 128 MB journal logger
+     *               on the same affinity thread factory as the pipeline threads.
+     */
+    public MatchingEngine(int orderBufferSize, EventHandler<OrderEvent> orderEventHandler, TradeLogger logger) throws Exception {
         // Automatically assigns each new Disruptor handler thread to a distinct physical core on the same CPU socket
         var multiCoreThreadFactory = new AffinityThreadFactory(
                 "disruptor-pipeline",
@@ -83,10 +90,10 @@ public class MatchingEngine {
                 new BusySpinWaitStrategy()
         );
         this.orderDisruptor = orderDisruptor;
-        logger = new ZeroAllocationTradeLogger(multiCoreThreadFactory);
+        this.logger = logger != null ? logger : new ZeroAllocationTradeLogger(multiCoreThreadFactory);
         orderDisruptor
                 .handleEventsWith(new OrderMatchingHandler())
-                .then(new TradeLoggingHandler(logger), orderEventHandler);
+                .then(new TradeLoggingHandler(this.logger), orderEventHandler);
 
         this.orderRing = orderDisruptor.getRingBuffer();
         this.running = new RunningTrackerWithVarHandle();
