@@ -7,8 +7,10 @@ import net.openhft.affinity.AffinityThreadFactory;
 
 public class MatchingEngine {
 
-    public static final IllegalStateException CANNOT_SET_UP_ORDER_BOOK_WHEN_RUNNING = new IllegalStateException("Cannot set up order book when running");
-    public static final IllegalStateException ORDER_BOOK_NOT_FOUND = new IllegalStateException("Order book not found");
+    public static final IllegalStateException CANNOT_SET_UP_ORDER_BOOK_WHEN_RUNNING =
+            StacklessExceptions.illegalState("Cannot set up order book when running");
+    public static final IllegalStateException ORDER_BOOK_NOT_FOUND =
+            StacklessExceptions.illegalState("Order book not found");
     private static final EventHandler<OrderEvent> NOOP_HANDLER = (event, sequence, endOfBatch) -> { /* no-op */};
 
     private final OrderBooks books;

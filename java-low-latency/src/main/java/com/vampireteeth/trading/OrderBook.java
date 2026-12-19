@@ -5,41 +5,14 @@ public interface OrderBook {
     String MSG_BID_PRICE_ARRAY_FULL = "Rejection from order book: Bid Price Array is Full!";
     String MSG_ASK_PRICE_ARRAY_FULL = "Rejection from order book: Ask Price Array is Full!";
 
-    IllegalStateException PRICE_LEVEL_POOL_FULL = new IllegalStateException() {
-        @Override
-        public String getMessage() {
-            return MSG_PRICE_LEVEL_POOL_FULL;
-        }
+    IllegalStateException PRICE_LEVEL_POOL_FULL =
+            StacklessExceptions.illegalState(MSG_PRICE_LEVEL_POOL_FULL);
 
-        @Override
-        public synchronized Throwable fillInStackTrace() {
-            return this; // stop allocation introduced by JVM filling the stack trace
-        }
-    };
+    IllegalStateException BID_PRICE_ARRAY_FULL =
+            StacklessExceptions.illegalState(MSG_BID_PRICE_ARRAY_FULL);
 
-    IllegalStateException BID_PRICE_ARRAY_FULL = new IllegalStateException() {
-        @Override
-        public String getMessage() {
-            return MSG_BID_PRICE_ARRAY_FULL;
-        }
-
-        @Override
-        public synchronized Throwable fillInStackTrace() {
-            return this; // stop allocation introduced by JVM filling the stack trace
-        }
-    };
-
-    IllegalStateException ASK_PRICE_ARRAY_FULL = new IllegalStateException() {
-        @Override
-        public String getMessage() {
-            return MSG_ASK_PRICE_ARRAY_FULL;
-        }
-
-        @Override
-        public synchronized Throwable fillInStackTrace() {
-            return this; // stop allocation introduced by JVM filling the stack trace
-        }
-    };
+    IllegalStateException ASK_PRICE_ARRAY_FULL =
+            StacklessExceptions.illegalState(MSG_ASK_PRICE_ARRAY_FULL);
 
     // Price helper: 199.98 → 1_999_800 ticks (4 dp)
     static long ticks(double price) {

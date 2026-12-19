@@ -379,7 +379,8 @@ and an end-to-end test in `MatchingEngineTest`; the book API alone cannot expres
 - Never add I/O, logging-to-console, or blocking calls to `OrderMatchingHandler`/`OrderMatcher`.
 - Never use `double` for prices or `String` for symbols in the hot path.
 - Respect the "shared singleton exception with `fillInStackTrace` disabled" pattern for
-  expected rejections — don't allocate exceptions per order.
+  expected rejections — use `StacklessExceptions.illegalState` /
+  `StacklessExceptions.illegalArgument` to avoid allocating exceptions or stack traces per order.
 - If you add a book operation (e.g. cancel/replace), add it to the `OrderBook` interface and
   its only implementation, `ZeroAllocationOrderBook`.
 - A cancel/replace implementation needs a new order index (`Long2LongHashMap orderId →

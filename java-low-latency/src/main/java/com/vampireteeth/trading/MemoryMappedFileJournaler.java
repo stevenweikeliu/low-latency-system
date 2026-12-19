@@ -40,9 +40,10 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
     /** Spins before the idle rotator parks; real work happens once per whole file. */
     private static final int ROTATOR_SPINS_BEFORE_PARK = 1024;
 
-    private static final IllegalStateException JOURNAL_CLOSED = stacklessState("Journal closed", null);
+    private static final IllegalStateException JOURNAL_CLOSED =
+            StacklessExceptions.illegalState("Journal closed");
     private static final IllegalArgumentException RECORD_DOES_NOT_FIT =
-            stacklessArgument("Record does not fit in the journal file");
+            StacklessExceptions.illegalArgument("Record does not fit in the journal file");
 
     private static final VarHandle NEXT;
     private static final VarHandle RETIRED;
@@ -218,7 +219,7 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
      * spinning forever.
      */
     private void failRotation(Throwable failure) {
-        rotatorFailure = stacklessState("Journal rotation failed", failure);
+        rotatorFailure = StacklessExceptions.illegalState("Journal rotation failed", failure);
         running = false;
         // Best effort: do not leave a fully written generation mapped and unforced. close()
         // remains the backstop for a file the appender publishes after this point.
@@ -313,24 +314,6 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         } catch (NumberFormatException e) {
             return -1L; // larger than a long: not a generation we produce
         }
-    }
-
-    private static IllegalStateException stacklessState(String message, Throwable cause) {
-        return new IllegalStateException(message, cause) {
-            @Override
-            public synchronized Throwable fillInStackTrace() {
-                return this; // no stack-trace allocation; error paths may throw repeatedly
-            }
-        };
-    }
-
-    private static IllegalArgumentException stacklessArgument(String message) {
-        return new IllegalArgumentException(message) {
-            @Override
-            public synchronized Throwable fillInStackTrace() {
-                return this;
-            }
-        };
     }
 
     private static void closeQuietly(MappedFile file) {
