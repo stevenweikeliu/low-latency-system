@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 class JournalReplayerTest {
 
@@ -633,6 +634,79 @@ class JournalReplayerTest {
             assertThatThrownBy(() -> append(journaler, src, exec(1L, 101L, 1_000_100L, 1L)))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("Journal closed");
+        }
+    }
+
+    @Test
+    void reusesTheSameStacklessClosedExceptionAcrossAppends() throws Exception {
+        Path base = tempDir.resolve("closed-reuse.bin");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 4096L)) {
+                journaler.close();
+
+                Throwable first = catchThrowable(() -> append(journaler, src, exec(1L, 101L, 1_000_100L, 1L)));
+                Throwable second = catchThrowable(() -> append(journaler, src, exec(2L, 102L, 1_000_200L, 2L)));
+
+                assertThat(first).isInstanceOf(IllegalStateException.class)
+                        .hasMessage("Journal closed")
+                        .isSameAs(second);
+                assertThat(first.getStackTrace()).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    @Timeout(5)
+    void reusesTheSameStacklessFailureExceptionAcrossAppends() throws Exception {
+        Path base = tempDir.resolve("failure-reuse.bin");
+        try (Arena arena = Arena.ofShared()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 40L)) {
+                Files.createDirectory(tempDir.resolve("failure-reuse.bin.2"));
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L)); // fills .0
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L)); // swaps to .1; rotator fails opening .2
+
+                var outcome = new CompletableFuture<Throwable>();
+                Thread appender = new Thread(() -> {
+                    try {
+                        append(journaler, src, exec(3L, 103L, 1_000_300L, 3L));
+                        outcome.complete(null);
+                    } catch (Throwable t) {
+                        outcome.complete(t);
+                    }
+                }, "overflow-append");
+                appender.setDaemon(true);
+                appender.start();
+
+                Throwable first = outcome.get(2, TimeUnit.SECONDS);
+                Throwable second = catchThrowable(() -> append(journaler, src, exec(4L, 104L, 1_000_400L, 4L)));
+
+                assertThat(first).isInstanceOf(IllegalStateException.class)
+                        .hasMessage("Journal rotation failed")
+                        .isSameAs(second)
+                        .hasCauseInstanceOf(Exception.class);
+                assertThat(first.getStackTrace()).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void reusesTheSameStacklessOversizedRecordException() throws Exception {
+        Path base = tempDir.resolve("oversized.bin");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 40L)) {
+                Throwable first = catchThrowable(
+                        () -> journaler.appendMessage(MessageLayout.MSG_TYPE_ORDER_EXECUTED, 0L, 64L));
+                Throwable second = catchThrowable(
+                        () -> journaler.appendMessage(MessageLayout.MSG_TYPE_ORDER_EXECUTED, 0L, 72L));
+
+                assertThat(first).isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("Record does not fit in the journal file")
+                        .isSameAs(second);
+                assertThat(first.getStackTrace()).isEmpty();
+            }
         }
     }
 
