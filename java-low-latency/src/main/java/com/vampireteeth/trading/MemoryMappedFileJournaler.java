@@ -46,19 +46,6 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
     private static final IllegalArgumentException RECORD_DOES_NOT_FIT =
             StacklessExceptions.illegalArgument("Record does not fit in the journal file");
 
-    private static final VarHandle NEXT;
-    private static final VarHandle RETIRED;
-
-    static {
-        try {
-            MethodHandles.Lookup lookup = MethodHandles.lookup();
-            NEXT = lookup.findVarHandle(Handoff.class, "next", MappedFile.class);
-            RETIRED = lookup.findVarHandle(Handoff.class, "retired", MappedFile.class);
-        } catch (ReflectiveOperationException e) {
-            throw new ExceptionInInitializerError(e);
-        }
-    }
-
     private final Path basePath;
     private final long capacityBytes;
 
@@ -168,7 +155,7 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
      * park) only while the rotator has not published the next file yet.
      */
     private void swapToNextFile() {
-        MappedFile target = (MappedFile) NEXT.getAcquire(handoff);
+        MappedFile target = (MappedFile) Handoff.NEXT.getAcquire(handoff);
         while (target == null || target == current) {
             // `next` is publish-only: the rotator never reads it, and the appender never clears
             // it. A slot still holding `current` simply means no newer file has been published.
@@ -178,9 +165,9 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                 throw closedOrFailed();
             }
             Thread.onSpinWait();
-            target = (MappedFile) NEXT.getAcquire(handoff);
+            target = (MappedFile) Handoff.NEXT.getAcquire(handoff);
         }
-        RETIRED.setRelease(handoff, current);
+        Handoff.RETIRED.setRelease(handoff, current);
         current = target;
         writeOffset = 0L;
     }
@@ -198,9 +185,9 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                     closeQuietly(prepared);
                     return;
                 }
-                NEXT.setRelease(handoff, prepared);
+                Handoff.NEXT.setRelease(handoff, prepared);
 
-                MappedFile old = (MappedFile) RETIRED.getAcquire(handoff);
+                MappedFile old = (MappedFile) Handoff.RETIRED.getAcquire(handoff);
                 int spins = 0;
                 while (old == null) {
                     if (!running) {
@@ -213,9 +200,9 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                     } else {
                         LockSupport.parkNanos(1L);
                     }
-                    old = (MappedFile) RETIRED.getAcquire(handoff);
+                    old = (MappedFile) Handoff.RETIRED.getAcquire(handoff);
                 }
-                RETIRED.setRelease(handoff, null);
+                Handoff.RETIRED.setRelease(handoff, null);
                 old.close();
             }
         } catch (Throwable failure) {
@@ -232,7 +219,7 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         running = false;
         // Best effort: do not leave a fully written generation mapped and unforced. close()
         // remains the backstop for a file the appender publishes after this point.
-        closeQuietly((MappedFile) RETIRED.getAndSet(handoff, null));
+        closeQuietly((MappedFile) Handoff.RETIRED.getAndSet(handoff, null));
     }
 
     private MappedFile open(long generation) throws Exception {
@@ -375,8 +362,8 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         beginClose();
         joinRotator();
 
-        MappedFile leftoverNext = (MappedFile) NEXT.getAndSet(handoff, null);
-        MappedFile leftoverRetired = (MappedFile) RETIRED.getAndSet(handoff, null);
+        MappedFile leftoverNext = (MappedFile) Handoff.NEXT.getAndSet(handoff, null);
+        MappedFile leftoverRetired = (MappedFile) Handoff.RETIRED.getAndSet(handoff, null);
         MappedFile last = current;
         current = null;
 
@@ -429,6 +416,20 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
      * with {@code next}/{@code retired}.
      */
     private static final class Handoff {
+
+        private static final VarHandle NEXT;
+        private static final VarHandle RETIRED;
+
+        static {
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.lookup();
+                NEXT = lookup.findVarHandle(Handoff.class, "next", MappedFile.class);
+                RETIRED = lookup.findVarHandle(Handoff.class, "retired", MappedFile.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
         MappedFile next;
         MappedFile retired;
         long p0, p1, p2, p3, p4, p5, p6, p7;
