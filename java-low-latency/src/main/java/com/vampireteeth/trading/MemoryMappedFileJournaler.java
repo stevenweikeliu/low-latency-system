@@ -155,7 +155,7 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
      * park) only while the rotator has not published the next file yet.
      */
     private void swapToNextFile() {
-        MappedFile target = (MappedFile) Handoff.NEXT.getAcquire(handoff);
+        MappedFile target = handoff.acquireNext();
         while (target == null || target == current) {
             // `next` is publish-only: the rotator never reads it, and the appender never clears
             // it. A slot still holding `current` simply means no newer file has been published.
@@ -165,9 +165,9 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                 throw closedOrFailed();
             }
             Thread.onSpinWait();
-            target = (MappedFile) Handoff.NEXT.getAcquire(handoff);
+            target = handoff.acquireNext();
         }
-        Handoff.RETIRED.setRelease(handoff, current);
+        handoff.publishRetired(current);
         current = target;
         writeOffset = 0L;
     }
@@ -185,9 +185,9 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                     closeQuietly(prepared);
                     return;
                 }
-                Handoff.NEXT.setRelease(handoff, prepared);
+                handoff.publishNext(prepared);
 
-                MappedFile old = (MappedFile) Handoff.RETIRED.getAcquire(handoff);
+                MappedFile old = handoff.acquireRetired();
                 int spins = 0;
                 while (old == null) {
                     if (!running) {
@@ -200,9 +200,9 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                     } else {
                         LockSupport.parkNanos(1L);
                     }
-                    old = (MappedFile) Handoff.RETIRED.getAcquire(handoff);
+                    old = handoff.acquireRetired();
                 }
-                Handoff.RETIRED.setRelease(handoff, null);
+                handoff.publishRetired(null);
                 old.close();
             }
         } catch (Throwable failure) {
@@ -219,7 +219,7 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         running = false;
         // Best effort: do not leave a fully written generation mapped and unforced. close()
         // remains the backstop for a file the appender publishes after this point.
-        closeQuietly((MappedFile) Handoff.RETIRED.getAndSet(handoff, null));
+        closeQuietly(handoff.takeRetired());
     }
 
     private MappedFile open(long generation) throws Exception {
@@ -362,8 +362,8 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         beginClose();
         joinRotator();
 
-        MappedFile leftoverNext = (MappedFile) Handoff.NEXT.getAndSet(handoff, null);
-        MappedFile leftoverRetired = (MappedFile) Handoff.RETIRED.getAndSet(handoff, null);
+        MappedFile leftoverNext = handoff.takeNext();
+        MappedFile leftoverRetired = handoff.takeRetired();
         MappedFile last = current;
         current = null;
 
@@ -430,9 +430,33 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
             }
         }
 
-        MappedFile next;
-        MappedFile retired;
+        private MappedFile next;
+        private MappedFile retired;
         long p0, p1, p2, p3, p4, p5, p6, p7;
+
+        MappedFile acquireNext() {
+            return (MappedFile) NEXT.getAcquire(this);
+        }
+
+        void publishNext(MappedFile file) {
+            NEXT.setRelease(this, file);
+        }
+
+        MappedFile acquireRetired() {
+            return (MappedFile) RETIRED.getAcquire(this);
+        }
+
+        void publishRetired(MappedFile file) {
+            RETIRED.setRelease(this, file);
+        }
+
+        MappedFile takeNext() {
+            return (MappedFile) NEXT.getAndSet(this, null);
+        }
+
+        MappedFile takeRetired() {
+            return (MappedFile) RETIRED.getAndSet(this, null);
+        }
     }
 
     private static final class MappedFile {
