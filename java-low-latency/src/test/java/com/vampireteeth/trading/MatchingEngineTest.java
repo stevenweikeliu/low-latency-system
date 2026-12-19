@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static com.vampireteeth.trading.OrderBook.ticks;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MatchingEngineTest {
 
@@ -147,6 +148,12 @@ class MatchingEngineTest {
         var book = engine.getBook(0);
         assertThat(book.bestAsk()).isEqualTo(ticks(199.98));
         assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+    }
+
+    @Test
+    void rejectsSettingUpABookWhileRunning() {
+        assertThatThrownBy(() -> engine.setUpOrderBook(0, ticks(195.00)))
+                .isSameAs(MatchingEngine.CANNOT_SET_UP_ORDER_BOOK_WHEN_RUNNING);
     }
 
     @Test

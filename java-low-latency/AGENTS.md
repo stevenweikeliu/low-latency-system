@@ -74,6 +74,10 @@ publishOrder(...)  ──►  Order Ring (Disruptor, ProducerType.SINGLE, BusySp
 
 Important details:
 
+- `MatchingEngine` is a thin facade: `OrderBooks` owns the symbol → book registry,
+  `OrderMatcher` holds the matching rules, `TradeLoggingHandler` maps result slots to
+  `TradeLogger` calls, and `MatchingPipeline` owns the Disruptor, its handler graph and
+  start/stop.
 - Both downstream handlers run **in parallel** against the same `OrderEvent`; the trade logger
   and your handler must not assume they see a stable event after the batch (see *Event reuse*).
 - `TradeLoggingHandler` calls `logger.logExecution` / `logOrderNew` / `logSelfTradeRejected` /
@@ -103,9 +107,6 @@ Important details:
 
 Known latent issues (fix when you touch the area, don't assume they're intended):
 
-- `MatchingEngine.start()` never calls `running.setRunning(true)`, so the
-  `CANNOT_SET_UP_ORDER_BOOK_WHEN_RUNNING` guard in `setUpOrderBook` never fires.
-  `running` is otherwise unused.
 - `PriceLevel.addOrder` returns `false` when the 512-slot level is full; the book ignores the
   return value, so the order silently disappears.
 - `ZeroAllocationOrderBook.bestBid()` returns `Long.MIN_VALUE` when empty while
@@ -118,7 +119,7 @@ Known latent issues (fix when you touch the area, don't assume they're intended)
 - Results are capped at `MAX_RESULT_COUNT = 16` slots. The `set*Result` writers are not
   range-checked, so a 17th result writes past the memory segment and throws
   `IndexOutOfBoundsException` before `incResultCount()` can ignore the overflow.
-- `MatchingEngine.handleBuy/handleSell` reread the best level only when
+- `OrderMatcher.handleBuy/handleSell` reread the best level only when
   `balanceQty == 0`; the interface's "update" methods take an absolute head quantity, so the
   loop depends on that contract.
 
@@ -128,9 +129,20 @@ Known latent issues (fix when you touch the area, don't assume they're intended)
 
 ### `MatchingEngine`
 
-Owns `Int2ObjectHashMap<OrderBook> books` (symbolId → book), the Disruptor, the ring buffer,
-the trade logger and the running tracker. `setUpOrderBook(symbolId, minPriceTick)` always
-creates a `ZeroAllocationOrderBook`; calling it twice for the same symbol is a no-op.
+Facade over `OrderBooks` (symbolId → book registry), `MatchingPipeline` (Disruptor, ring,
+handler graph, logger lifecycle) and a `RunningTracker`. `setUpOrderBook(symbolId, minPriceTick)`
+creates a `ZeroAllocationOrderBook` through `OrderBooks`; calling it twice for the same symbol
+is a no-op, and calling it while the engine is running throws
+`CANNOT_SET_UP_ORDER_BOOK_WHEN_RUNNING` (`start()` sets `running` true, `shutDown()` sets it
+false).
+
+- `OrderMatcher` — stateless rules: `match(book, event)` dispatches the action and runs the
+  matching walk. Unit-tested directly without the Disruptor.
+- `OrderBooks` — the `Int2ObjectHashMap<OrderBook>` registry plus the book factory.
+- `TradeLoggingHandler` — top-level Disruptor handler mapping result slots to `TradeLogger`.
+- `MatchingPipeline` — builds the Disruptor and the
+  `handleEventsWith(matching).then(logging, user)` graph; owns `start()`/`shutDown()` including
+  logger start/stop ordering.
 
 Public API:
 
@@ -145,8 +157,8 @@ engine.shutDown();
 `publishOrder` claims `ringBuffer.next()`, calls `event.reset()`, fills the fields, then
 `publish(seq)` in a `finally`.
 
-The matching handler switch is the only place order actions are interpreted
-(`onOrderEvent` → `handleNew`).
+The matching switch is the only place order actions are interpreted
+(`OrderMatcher.match` → `handleNew`).
 
 ### `OrderEvent`
 
@@ -220,14 +232,15 @@ Package-private; exercised directly by `BitSet3LevelIndexPriceBookTest`.
 ## Matching rules (as implemented)
 
 ```
-onOrderEvent(event):
+OrderMatchingHandler.onEvent(event):
   book = books.get(event.symbolId)          // throws ORDER_BOOK_NOT_FOUND
-  switch action:
-    0 NEW     -> priceRangeCheck ? match : RESULT_PRICE_REJECTED
-    1 CANCEL  -> RESULT_CANCELLED (does NOT touch the book yet)
-    2 REPLACE -> nothing
+  OrderMatcher.match(book, event):
+    switch action:
+      0 NEW     -> priceRangeCheck ? match : RESULT_PRICE_REJECTED
+      1 CANCEL  -> RESULT_CANCELLED (does NOT touch the book yet)
+      2 REPLACE -> nothing
 
-handleNew: BUY walks asks, SELL walks bids
+OrderMatcher.handleNew: BUY walks asks, SELL walks bids
   while remaining > 0 and bestOpposite crosses limit:
       if bestOppositeClientId == clientId:
           SELF_TRADE_CANCELED → aggressor residual is dropped (isCancelled())
@@ -328,11 +341,19 @@ generation — lexical order would put `.10` before `.2`. Run it with
 
 - `MatchingEngineTest` — drives the real engine end to end: starts it, publishes orders,
   `Thread.sleep(50)`, inspects collected results and `engine.getBook(0)`. Covers resting,
-  crossing both directions, partial fills on both sides, and two self-trade cases.
+  crossing both directions, partial fills on both sides, the running setup guard, and two
+  self-trade cases.
   Injects a `RecordingLogger` so the suite never writes `trading-journal.bin`. Note each
   `ZeroAllocationOrderBook` preallocates 256 MB of `PriceLevel` segments, so don't create two
   engines at once in a test (the 512 MB direct-memory cap). The handler callback stores
   `OrderEvent` references in an `ArrayDeque`; keep that in mind before asserting on later events.
+- `OrderMatcherTest` — direct matching-rule tests against a real `ZeroAllocationOrderBook` and
+  an `OrderEvent` with no Disruptor or sleeps: resting, crossing both directions, partial fills,
+  self-trade, price rejection, multi-level walk, FIFO, and the cancel result stub.
+- `TradeLoggingHandlerTest` — result-slot → `TradeLogger` mapping for every result type.
+- `OrderBooksTest` — registry create/idempotent setup/lookup with a stub book factory.
+- `MatchingPipelineTest` — matching-before-handlers routing, result propagation to the logger,
+  and logger start/stop through the pipeline.
 - `BitSet3LevelIndexPriceBookTest` — direct bitmap insert/remove/best-price tests.
 - `JournalReplayerTest` — fixtures are written through the real `MemoryMappedFileJournaler`, so
   header/alignment come from production code; asserts the exact CSV for each record type, the
@@ -346,8 +367,8 @@ generation — lexical order would put `.10` before `.2`. Run it with
   `ZeroAllocationTradeLogger` end to end so writer and reader field order are checked against
   each other.
 
-When adding matching behaviour (cancel, replace, rejects), prefer tests at the
-`MatchingEngine` level, in the existing style, since the book API alone cannot express them.
+When adding matching behaviour (cancel, replace, rejects), add rule tests in `OrderMatcherTest`
+and an end-to-end test in `MatchingEngineTest`; the book API alone cannot express them.
 
 ---
 
@@ -355,7 +376,7 @@ When adding matching behaviour (cancel, replace, rejects), prefer tests at the
 
 - Keep the matching path allocation-free and lock-free. Pre-allocated events, primitive
   fields, off-heap segments only.
-- Never add I/O, logging-to-console, or blocking calls to `OrderMatchingHandler`.
+- Never add I/O, logging-to-console, or blocking calls to `OrderMatchingHandler`/`OrderMatcher`.
 - Never use `double` for prices or `String` for symbols in the hot path.
 - Respect the "shared singleton exception with `fillInStackTrace` disabled" pattern for
   expected rejections — don't allocate exceptions per order.
