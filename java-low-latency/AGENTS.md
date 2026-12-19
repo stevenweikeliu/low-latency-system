@@ -308,9 +308,11 @@ before stopping the drain agent, so a spinning appender cannot block shutdown; `
 the rotator without a timeout, then force-closes anything still mapped (a failed unmap is
 rethrown after trying all files). `close()` is idempotent and must not be called while another
 thread is appending. Each engine start (every `Main` run, every JMH trial) leaves a new
-`trading-journal.bin[.N]` by default; old generations accumulate until you delete them
-(`.gitignore` covers `trading-journal.bin*` and `trading-journal.csv`). A pre-existing file at
-the base path is treated as generation 0, so the next run writes `.1` rather than overwriting it.
+`trading-journal.bin[.N]` by default; the JMH engine benchmark instead writes
+`logs/trading-event.bin[.N]`. Old generations accumulate until you delete them
+(`.gitignore` covers `trading-journal.bin*`, `trading-journal.csv`, and
+`logs/trading-event.bin*`). A pre-existing file at the base path is treated as generation 0, so
+the next run writes `.1` rather than overwriting it.
 
 `MatchingEngine` has a constructor taking a `TradeLogger`; use it in tests to inject a
 recording/no-op logger instead of letting the engine create the default 128 MB journal in the

@@ -1,5 +1,7 @@
 package com.vampireteeth.trading;
 
+import net.openhft.affinity.AffinityStrategies;
+import net.openhft.affinity.AffinityThreadFactory;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.OperationsPerInvocation;
@@ -13,6 +15,8 @@ import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -31,6 +35,9 @@ import static com.vampireteeth.trading.OrderBook.ticks;
 public class MatchingEngineBenchmark {
 
     private static final int BATCH_SIZE = 1_000_000;
+    private static final Path LOG_DIRECTORY = Path.of("logs");
+    private static final String JOURNAL_FILE_PREFIX = "trading-event.bin";
+    private static final long JOURNAL_MAX_FILE_SIZE_BYTES = 1L << 27; // 128 MB
     // Benchmark state variables (prevents constant folding by JIT)
     private long seq;
     private long priceMicros;
@@ -61,7 +68,19 @@ public class MatchingEngineBenchmark {
         seq = 1000L;
 
         var ringBufferSize = 1 << (32 - Integer.numberOfLeadingZeros(BATCH_SIZE-1));
-            engine = new MatchingEngine(ringBufferSize);
+            Files.createDirectories(LOG_DIRECTORY);
+            var loggingThreadFactory = new AffinityThreadFactory(
+                    "benchmark-logging",
+                    true,
+                    AffinityStrategies.SAME_SOCKET,
+                    AffinityStrategies.DIFFERENT_CORE);
+            var journaler = new MemoryMappedFileJournaler(
+                    LOG_DIRECTORY,
+                    JOURNAL_FILE_PREFIX,
+                    JOURNAL_MAX_FILE_SIZE_BYTES,
+                    loggingThreadFactory);
+            var logger = new ZeroAllocationTradeLogger(loggingThreadFactory, journaler);
+            engine = new MatchingEngine(ringBufferSize, (event, sequence, endOfBatch) -> { }, logger);
 
         for (int i = 0; i < BATCH_SIZE; i++) {
             int clientIdx = rand.nextInt() & (clientIds.length - 1);

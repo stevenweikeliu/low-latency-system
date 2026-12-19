@@ -39,3 +39,4 @@ out/
 ### Trade journal artifacts ###
 trading-journal.bin*
 trading-journal.csv
+logs/trading-event.bin*
