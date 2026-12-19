@@ -7,7 +7,7 @@ work, not for features.
 
 - **Disruptor** (LMAX 4.0.0): the one ingress ring buffer. No other Disruptor.
 - **Agrona** (2.6.1): off-heap `OneToOneRingBuffer` for the trade log, `Int2ObjectHashMap`,
-  `Long2LongHashMap`, `IntArrayQueue`.
+  `IntArrayQueue`.
 - **Java 25**: `java.lang.foreign.MemorySegment` / `Arena` for off-heap order storage and the
   memory-mapped journal.
 - **net.openhft:affinity**: handler threads are pinned to distinct cores on one socket.
@@ -119,9 +119,9 @@ Known latent issues (fix when you touch the area, don't assume they're intended)
 - Results are capped at `MAX_RESULT_COUNT = 16` slots. The `set*Result` writers are not
   range-checked, so a 17th result writes past the memory segment and throws
   `IndexOutOfBoundsException` before `incResultCount()` can ignore the overflow.
-- `OrderMatcher.handleBuy/handleSell` reread the best level only when
-  `balanceQty == 0`; the interface's "update" methods take an absolute head quantity, so the
-  loop depends on that contract.
+- `OrderMatcher.handleBuy/handleSell` reload the best level via `bestAskLevel()` / `bestBidLevel()`
+  only when `balanceQty == 0`; the update methods take an absolute head quantity, so the loop
+  depends on that contract.
 
 ---
 
@@ -180,15 +180,20 @@ after the loop, which is fragile but currently works.)
 
 ### `OrderBook` / `ZeroAllocationOrderBook`
 
-`bestBid()` / `bestAsk()` plus per-level accessors for the **head** order
-(`bestAskClientId/OrderId/OrderQuantity/PriceTicks`, same for bid) and
+`bestBid()` / `bestAsk()` plus `bestBidLevel()` / `bestAskLevel()` and per-level accessors for
+the **head** order (`bestAskClientId/OrderId/OrderQuantity/PriceTicks`, same for bid) and
 `updateBestAsk(qty)` / `updateBestBid(qty)` which set the head's absolute remaining quantity
-and drop the level when it reaches 0.
+and drop the level when it reaches 0. The cached best `PriceLevel` references make best-level
+reads O(1); the matcher resolves a level once and walks its head directly.
 
 Internals:
 
-- `Long2LongHashMap bids`, `asks`: priceTicks → index into the level pool.
-- `BitSet3LevelIndexPriceBook`: 3-level bitmap for O(1) best-price discovery.
+- `int[] bidLevelIndexByPrice`, `askLevelIndexByPrice`: direct `priceIndex` → level-pool index
+  (`-1` when absent), replacing the old hash maps on the hot path. 2 MB per book.
+- `bestBidPriceLevel`, `bestAskPriceLevel`: cached best levels, updated on new better levels and
+  recomputed from the bitset when the best level empties.
+- `BitSet3LevelIndexPriceBook`: 3-level bitmap for O(1) best-price discovery when the best level
+  is removed. Index 0 is a valid best price.
 - `PriceLevel[] levelPool` (4096 levels per side, 8192 total) plus `IntArrayQueue` free list.
 - `priceIndex = (int) price - minPriceTick`; `bestPrice = index + minPriceTick`.
 - Empty sides: `bestBid() = Long.MIN_VALUE`, `bestAsk() = Long.MAX_VALUE`.
@@ -365,7 +370,10 @@ generation — lexical order would put `.10` before `.2`. Run it with
 - `OrderBooksTest` — registry create/idempotent setup/lookup with a stub book factory.
 - `MatchingPipelineTest` — matching-before-handlers routing, result propagation to the logger,
   and logger start/stop through the pipeline.
-- `BitSet3LevelIndexPriceBookTest` — direct bitmap insert/remove/best-price tests.
+- `ZeroAllocationOrderBookTest` — best-level cache reads, `bestBidLevel()` / `bestAskLevel()`,
+  price-index-0 visibility, same-price level reuse, best-level fallback, and partial fills.
+- `BitSet3LevelIndexPriceBookTest` — direct bitmap insert/remove/best-price tests, including
+  price index 0 as the best bid/ask.
 - `JournalReplayerTest` — fixtures are written through the real `MemoryMappedFileJournaler`, so
   header/alignment come from production code; asserts the exact CSV for each record type, the
   multi-record stride, roll-on-overflow into `<base>.1`, whole-roll replay, new-file-per-open,

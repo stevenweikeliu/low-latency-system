@@ -54,6 +54,20 @@ class BitSet3LevelIndexPriceBookTest {
     }
 
     @Test
+    void shouldReturnZeroAsTheBestBidWhenItIsTheOnlySetBit() {
+        this.priceBook.insertBid(0);
+
+        assertThat(this.priceBook.bestBid()).isZero();
+    }
+
+    @Test
+    void shouldReturnZeroAsTheBestAskWhenItIsTheOnlySetBit() {
+        this.priceBook.insertAsk(0);
+
+        assertThat(this.priceBook.bestAsk()).isZero();
+    }
+
+    @Test
     void shouldGetBestBidsCorrectly() {
         var priceIndex1 = 5 * L0_IDX_LIMIT + 9 * L1_IDX_LIMIT + 24;
         var priceIndex2 = 3 * L0_IDX_LIMIT + 12 * L1_IDX_LIMIT + 35;

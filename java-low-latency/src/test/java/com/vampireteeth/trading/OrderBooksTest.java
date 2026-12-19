@@ -62,6 +62,16 @@ class OrderBooksTest {
         }
 
         @Override
+        public PriceLevel bestBidLevel() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public PriceLevel bestAskLevel() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public void insertNewOrder(long orderId, long clientId, long price, long remaining, long seq, int side) {
             throw new UnsupportedOperationException();
         }

@@ -1,7 +1,6 @@
 package com.vampireteeth.trading;
 
 import org.agrona.collections.IntArrayQueue;
-import org.agrona.collections.Long2LongHashMap;
 
 import java.util.Arrays;
 
@@ -11,11 +10,14 @@ import java.util.Arrays;
 public class ZeroAllocationOrderBook implements OrderBook {
 
     private static final int MAX_PRICE_LEVELS = 1 << 12; // 64 * 64
-    // Bid side: reverse order (highest price = best)
-    private final Long2LongHashMap bids = new Long2LongHashMap(MAX_PRICE_LEVELS, 0.6f, -1);
+    private static final int MAX_PRICE_INDEXES = BitSet3LevelIndexPriceBook.MAX_ALLOWED_INDEX;
 
-    // Ask side: natural order (lowest price = best)
-    private final Long2LongHashMap asks = new Long2LongHashMap(MAX_PRICE_LEVELS, 0.6f, -1);
+    private static final IllegalArgumentException PRICE_OUT_OF_RANGE =
+            StacklessExceptions.illegalArgument("Price index is out of range");
+
+    // Direct price-index -> level-index lookup. A negative value means no level exists.
+    private final int[] bidLevelIndexByPrice = new int[MAX_PRICE_INDEXES];
+    private final int[] askLevelIndexByPrice = new int[MAX_PRICE_INDEXES];
 
     private final long minPriceTick;
     private final BitSet3LevelIndexPriceBook priceBook; // 64 * 64 * 64 priceTick indexes
@@ -26,10 +28,14 @@ public class ZeroAllocationOrderBook implements OrderBook {
     private int askLevelCount = 0;
     private final PriceLevel[] levelPool = new PriceLevel[MAX_PRICE_LEVELS * 2];
     private final IntArrayQueue levelIdxQueue = new IntArrayQueue(MAX_PRICE_LEVELS * 2, -1);
+    private PriceLevel bestBidPriceLevel;
+    private PriceLevel bestAskPriceLevel;
 
     public ZeroAllocationOrderBook(long minPriceTick) {
         this.minPriceTick = minPriceTick;
         this.priceBook = new BitSet3LevelIndexPriceBook();
+        Arrays.fill(bidLevelIndexByPrice, -1);
+        Arrays.fill(askLevelIndexByPrice, -1);
         for (int i = 0; i < levelPool.length; i++) {
             levelPool[i] = new PriceLevel();
             levelIdxQueue.offerInt(i);
@@ -38,14 +44,22 @@ public class ZeroAllocationOrderBook implements OrderBook {
 
     @Override
     public long bestBid() {
-        // return bidLevelCount == 0 ? Long.MAX_VALUE: bidPrices[bidLevelCount-1];
-        return bidLevelCount == 0 ? Long.MIN_VALUE: this.priceBook.bestBid() + minPriceTick;
+        return bestBidPriceLevel == null ? Long.MIN_VALUE : bestBidPriceLevel.getPriceTicks();
     }
 
     @Override
     public long bestAsk() {
-        // return askLevelCount == 0 ? Long.MIN_VALUE : askPrices[0];
-        return askLevelCount == 0 ? Long.MAX_VALUE: this.priceBook.bestAsk() + minPriceTick;
+        return bestAskPriceLevel == null ? Long.MAX_VALUE : bestAskPriceLevel.getPriceTicks();
+    }
+
+    @Override
+    public PriceLevel bestBidLevel() {
+        return bestBidPriceLevel;
+    }
+
+    @Override
+    public PriceLevel bestAskLevel() {
+        return bestAskPriceLevel;
     }
 
     @Override
@@ -60,8 +74,8 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     private void insertSell(long orderId, long clientId, long price, long qty) {
-        // get priceLevel from asks map
-        var idx = (int)asks.get(price);
+        int priceIndex = priceIndex(price);
+        int idx = askLevelIndexByPrice[priceIndex];
         if (idx < 0) {
             // get a new price level from pool
             idx = acquirePriceLevelIdx();
@@ -73,14 +87,13 @@ public class ZeroAllocationOrderBook implements OrderBook {
                 // Nothing will be done for now
                 throw OrderBook.ASK_PRICE_ARRAY_FULL;
             }
-            levelPool[idx].reset(price);
-            // put the price level into asks map
-            if (!asks.containsKey(price)) {
-                asks.put(price, idx);
-                askLevelCount++;
-                // put the price into askPrices as sorted
-                // putInPricesAsSorted(askPrices, askLevelCount, price);
-                this.priceBook.insertAsk((int)(price - minPriceTick));
+            PriceLevel level = levelPool[idx];
+            level.reset(price);
+            askLevelIndexByPrice[priceIndex] = idx;
+            askLevelCount++;
+            priceBook.insertAsk(priceIndex);
+            if (bestAskPriceLevel == null || price < bestAskPriceLevel.getPriceTicks()) {
+                bestAskPriceLevel = level;
             }
         }
         // Add order to the priceLevel
@@ -88,8 +101,8 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     private void insertBuy(long orderId, long clientId, long price, long qty) {
-        // get priceLevel from bids map
-        int idx = (int)bids.get(price);
+        int priceIndex = priceIndex(price);
+        int idx = bidLevelIndexByPrice[priceIndex];
         if (idx < 0) {
             // get a new price level from pool
             idx = acquirePriceLevelIdx();
@@ -101,18 +114,25 @@ public class ZeroAllocationOrderBook implements OrderBook {
                 // Nothing will be done for now
                 throw OrderBook.BID_PRICE_ARRAY_FULL;
             }
-            levelPool[idx].reset(price);
-            // put the price level into bids map
-            if (!bids.containsKey(price)) {
-                bids.put(price, idx);
-                bidLevelCount++;
-                // put the price into bidPrices as sorted
-                // putInPricesAsSorted(bidPrices, bidLevelCount, price);
-                this.priceBook.insertBid((int)(price - minPriceTick));
+            PriceLevel level = levelPool[idx];
+            level.reset(price);
+            bidLevelIndexByPrice[priceIndex] = idx;
+            bidLevelCount++;
+            priceBook.insertBid(priceIndex);
+            if (bestBidPriceLevel == null || price > bestBidPriceLevel.getPriceTicks()) {
+                bestBidPriceLevel = level;
             }
         }
         // Add order to the priceLevel
         levelPool[idx].addOrder(orderId, qty, clientId);
+    }
+
+    private int priceIndex(long price) {
+        int index = (int) (price - minPriceTick);
+        if (index < 0 || index >= MAX_PRICE_INDEXES) {
+            throw PRICE_OUT_OF_RANGE;
+        }
+        return index;
     }
 
     private int acquirePriceLevelIdx() {
@@ -130,93 +150,81 @@ public class ZeroAllocationOrderBook implements OrderBook {
 
     @Override
     public long bestAskClientId() {
-        var priceLevel = getBestAskPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.peekHeadClientId();
+        return bestAskPriceLevel == null ? -1 : bestAskPriceLevel.peekHeadClientId();
     }
 
     @Override
     public long bestAskOrderId() {
-        var priceLevel = getBestAskPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.peekHeadOrderId() ;
+        return bestAskPriceLevel == null ? -1 : bestAskPriceLevel.peekHeadOrderId();
     }
 
     @Override
     public long bestAskOrderQuantity() {
-        var priceLevel = getBestAskPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.peekHeadQuantity() ;
+        return bestAskPriceLevel == null ? -1 : bestAskPriceLevel.peekHeadQuantity();
     }
 
     @Override
     public long bestAskPriceTicks() {
-        var priceLevel = getBestAskPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.getPriceTicks() ;
+        return bestAskPriceLevel == null ? -1 : bestAskPriceLevel.getPriceTicks();
     }
 
     @Override
     public long bestBidClientId() {
-        var priceLevel = getBestBidPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.peekHeadClientId();
+        return bestBidPriceLevel == null ? -1 : bestBidPriceLevel.peekHeadClientId();
     }
 
     @Override
     public long bestBidOrderId() {
-        var priceLevel = getBestBidPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.peekHeadOrderId();
+        return bestBidPriceLevel == null ? -1 : bestBidPriceLevel.peekHeadOrderId();
     }
 
     @Override
     public long bestBidOrderQuantity() {
-        var priceLevel = getBestBidPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.peekHeadQuantity();
+        return bestBidPriceLevel == null ? -1 : bestBidPriceLevel.peekHeadQuantity();
     }
 
     @Override
     public long bestBidPriceTicks() {
-        var priceLevel = getBestBidPriceLevel();
-        if (priceLevel == null) return -1;
-        return priceLevel.getPriceTicks();
+        return bestBidPriceLevel == null ? -1 : bestBidPriceLevel.getPriceTicks();
     }
 
     @Override
     public void updateBestAsk(long quantity) {
-        var priceLevel = getBestAskPriceLevel();
+        PriceLevel priceLevel = bestAskPriceLevel;
         if (priceLevel == null) return;
         priceLevel.updateHeadQuantity(quantity);
         if (priceLevel.isEmpty()) {
-            var price = priceLevel.getPriceTicks();
-            // remove the priceLevel from the asks map
-            var idx = (int)asks.remove(price);
-            // remove the price from the ask prices
-            // removeFromPrices(askPrices, askLevelCount, price);
-            this.priceBook.removeAsk((int)(price-minPriceTick));
+            int priceIndex = priceIndex(priceLevel.getPriceTicks());
+            int idx = askLevelIndexByPrice[priceIndex];
+            askLevelIndexByPrice[priceIndex] = -1;
+            priceBook.removeAsk(priceIndex);
             askLevelCount--;
-            // put the priceLevel into the pool
             releasePriceLevelIdx(idx);
+            if (askLevelCount == 0) {
+                bestAskPriceLevel = null;
+            } else {
+                bestAskPriceLevel = levelPool[askLevelIndexByPrice[priceBook.bestAsk()]];
+            }
         }
     }
 
     @Override
     public void updateBestBid(long quantity) {
-        var priceLevel = getBestBidPriceLevel();
+        PriceLevel priceLevel = bestBidPriceLevel;
         if (priceLevel == null) return;
         priceLevel.updateHeadQuantity(quantity);
         if (priceLevel.isEmpty()) {
-            var price = priceLevel.getPriceTicks();
-            // remove the priceLevel from the bids map
-            var idx = (int)bids.remove(price);
-            // remove the price from the bids prices
-            // removeFromPrices(bidPrices, bidLevelCount, price);
-            this.priceBook.removeBid((int)(price - minPriceTick));
+            int priceIndex = priceIndex(priceLevel.getPriceTicks());
+            int idx = bidLevelIndexByPrice[priceIndex];
+            bidLevelIndexByPrice[priceIndex] = -1;
+            priceBook.removeBid(priceIndex);
             bidLevelCount--;
-            // put the priceLevel into the pool
             releasePriceLevelIdx(idx);
+            if (bidLevelCount == 0) {
+                bestBidPriceLevel = null;
+            } else {
+                bestBidPriceLevel = levelPool[bidLevelIndexByPrice[priceBook.bestBid()]];
+            }
         }
     }
 
@@ -224,22 +232,6 @@ public class ZeroAllocationOrderBook implements OrderBook {
     public boolean priceRangeCheck(long price, int side) {
         var priceIndex = (int)price - minPriceTick;
         return priceIndex >= 0 && priceIndex < BitSet3LevelIndexPriceBook.MAX_ALLOWED_INDEX;
-    }
-
-    private PriceLevel getBestBidPriceLevel() {
-        long best = bestBid();
-        if (best == Long.MAX_VALUE) return null;
-        var idx = (int)bids.get(best);
-        if (idx < 0) return null;
-        return levelPool[idx];
-    }
-
-    private PriceLevel getBestAskPriceLevel() {
-        long best = bestAsk();
-        if (best == 0) return null;
-        var idx = (int)asks.get(best);
-        if (idx < 0) return null;
-        return levelPool[idx];
     }
 }
 
@@ -277,11 +269,7 @@ class BitSet3LevelIndexPriceBook {
         }
         var l1Idx = 63 - Long.numberOfLeadingZeros(bidsL2);
         var l0Idx = (l1Idx << 6) | (63 - Long.numberOfLeadingZeros(bidsL1[l1Idx]));
-        var bestBid = (l0Idx << 6) | (63 - Long.numberOfLeadingZeros(bidsL0[l0Idx]));
-        if (bestBid == 0) {
-            return Integer.MIN_VALUE;
-        }
-        return bestBid;
+        return (l0Idx << 6) | (63 - Long.numberOfLeadingZeros(bidsL0[l0Idx]));
     }
 
     public int bestAsk() {
@@ -290,11 +278,7 @@ class BitSet3LevelIndexPriceBook {
         }
         var l1Idx = Long.numberOfTrailingZeros(asksL2);
         var l0Idx = (l1Idx << 6) | Long.numberOfTrailingZeros(asksL1[l1Idx]);
-        var bestAsk = (l0Idx << 6) | Long.numberOfTrailingZeros(asksL0[l0Idx]);
-        if (bestAsk == 0) {
-            return Integer.MAX_VALUE;
-        }
-        return bestAsk;
+        return (l0Idx << 6) | Long.numberOfTrailingZeros(asksL0[l0Idx]);
     }
 
     public void insertBid(int priceIndex) {

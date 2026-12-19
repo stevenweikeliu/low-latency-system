@@ -23,6 +23,10 @@ public interface OrderBook {
 
     long bestAsk();
 
+    PriceLevel bestBidLevel();
+
+    PriceLevel bestAskLevel();
+
     void insertNewOrder(long orderId, long clientId, long price, long remaining, long seq, int side);
 
     long bestAskClientId();
