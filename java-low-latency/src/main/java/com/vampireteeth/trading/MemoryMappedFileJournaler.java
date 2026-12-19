@@ -89,10 +89,10 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
     public MemoryMappedFileJournaler(Path logFilePath, long maxFileSizeBytes,
                                      ThreadFactory threadFactory) throws Exception {
         if (maxFileSizeBytes < MAX_ALIGNED_RECORD_SIZE) {
-            throw new IllegalArgumentException("Journal file must hold at least one record");
+            throw StacklessExceptions.illegalArgument("Journal file must hold at least one record");
         }
         if (Files.isDirectory(logFilePath)) {
-            throw new IllegalArgumentException("Journal path is a directory: " + logFilePath);
+            throw StacklessExceptions.illegalArgument("Journal path is a directory: " + logFilePath);
         }
         this.basePath = logFilePath;
         this.capacityBytes = maxFileSizeBytes;
@@ -284,15 +284,15 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         Objects.requireNonNull(logDirectory, "logDirectory");
         Objects.requireNonNull(filePrefix, "filePrefix");
         if (filePrefix.isBlank()) {
-            throw new IllegalArgumentException("Journal file prefix must not be blank");
+            throw StacklessExceptions.illegalArgument("Journal file prefix must not be blank");
         }
         Path prefix = Path.of(filePrefix);
         if (prefix.isAbsolute() || prefix.getNameCount() != 1
                 || prefix.equals(Path.of(".")) || prefix.equals(Path.of(".."))) {
-            throw new IllegalArgumentException("Journal file prefix must be a file name: " + filePrefix);
+            throw StacklessExceptions.illegalArgument("Journal file prefix must be a file name: " + filePrefix);
         }
         if (!Files.isDirectory(logDirectory)) {
-            throw new IllegalArgumentException("Journal directory does not exist: " + logDirectory);
+            throw StacklessExceptions.illegalArgument("Journal directory does not exist: " + logDirectory);
         }
         return logDirectory.resolve(prefix);
     }

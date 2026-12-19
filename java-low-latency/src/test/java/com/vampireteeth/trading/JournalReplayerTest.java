@@ -216,26 +216,37 @@ class JournalReplayerTest {
     }
 
     @Test
+    void rejectsAJournalFileThatCannotHoldOneRecord() {
+        assertThatThrownBy(() -> new MemoryMappedFileJournaler(tempDir.resolve("small.bin"), 1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Journal file must hold at least one record")
+                .satisfies(e -> assertThat(e.getStackTrace()).isEmpty());
+    }
+
+    @Test
     void rejectsAMissingJournalDirectory() {
         Path missing = tempDir.resolve("missing");
 
         assertThatThrownBy(() -> new MemoryMappedFileJournaler(missing, "engine-a.bin", 4096L))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Journal directory does not exist");
+                .hasMessageContaining("Journal directory does not exist")
+                .satisfies(e -> assertThat(e.getStackTrace()).isEmpty());
     }
 
     @Test
     void rejectsABlankJournalFilePrefix() {
         assertThatThrownBy(() -> new MemoryMappedFileJournaler(tempDir, " ", 4096L))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Journal file prefix must not be blank");
+                .hasMessageContaining("Journal file prefix must not be blank")
+                .satisfies(e -> assertThat(e.getStackTrace()).isEmpty());
     }
 
     @Test
     void rejectsAJournalFilePrefixContainingAPath() {
         assertThatThrownBy(() -> new MemoryMappedFileJournaler(tempDir, "nested/engine-a.bin", 4096L))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Journal file prefix must be a file name");
+                .hasMessageContaining("Journal file prefix must be a file name")
+                .satisfies(e -> assertThat(e.getStackTrace()).isEmpty());
     }
 
     @Test
@@ -772,7 +783,9 @@ class JournalReplayerTest {
                              new MemoryMappedFileJournaler(directory, 4096L)) {
                     // expected to be rejected before a journal is opened
                 }
-            }).isInstanceOf(IllegalArgumentException.class);
+            }).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Journal path is a directory")
+                    .satisfies(e -> assertThat(e.getStackTrace()).isEmpty());
         }
     }
 
