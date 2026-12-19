@@ -9,6 +9,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Objects;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
@@ -58,7 +59,6 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         }
     }
 
-    private final MemorySegment srcSegment;
     private final Path basePath;
     private final long capacityBytes;
 
@@ -82,11 +82,11 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
     // Rotator-owned generation counter.
     private long nextGeneration;
 
-    public MemoryMappedFileJournaler(MemorySegment srcSegment, Path logFilePath, long maxFileSizeBytes) throws Exception {
-        this(srcSegment, logFilePath, maxFileSizeBytes, defaultRotatorFactory());
+    public MemoryMappedFileJournaler(Path logFilePath, long maxFileSizeBytes) throws Exception {
+        this(logFilePath, maxFileSizeBytes, defaultRotatorFactory());
     }
 
-    public MemoryMappedFileJournaler(MemorySegment srcSegment, Path logFilePath, long maxFileSizeBytes,
+    public MemoryMappedFileJournaler(Path logFilePath, long maxFileSizeBytes,
                                      ThreadFactory threadFactory) throws Exception {
         if (maxFileSizeBytes < MAX_ALIGNED_RECORD_SIZE) {
             throw new IllegalArgumentException("Journal file must hold at least one record");
@@ -94,7 +94,6 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         if (Files.isDirectory(logFilePath)) {
             throw new IllegalArgumentException("Journal path is a directory: " + logFilePath);
         }
-        this.srcSegment = srcSegment;
         this.basePath = logFilePath;
         this.capacityBytes = maxFileSizeBytes;
 
@@ -114,14 +113,24 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
         this.rotator = created;
     }
 
+    public MemoryMappedFileJournaler(Path logDirectory, String filePrefix,
+                                     long maxFileSizeBytes) throws Exception {
+        this(logDirectory, filePrefix, maxFileSizeBytes, defaultRotatorFactory());
+    }
+
+    public MemoryMappedFileJournaler(Path logDirectory, String filePrefix, long maxFileSizeBytes,
+                                     ThreadFactory threadFactory) throws Exception {
+        this(resolveJournalPath(logDirectory, filePrefix), maxFileSizeBytes, threadFactory);
+    }
+
     /**
-     * Core Method: copy the srcSegment as source data.
+     * Core Method: copy the source segment into the current journal file.
      * Works seamlessly for off-heap native memory, heap byte arrays, or mapped buffers.
      * <p>
      * No rotation I/O happens here: when the record does not fit, the pre-mapped next file
      * becomes current and the old one is handed to the rotator thread.
      */
-    public boolean appendMessage(int msgTypeId, long srcOffset, long length) {
+    public boolean appendMessage(int msgTypeId, MemorySegment srcSegment, long srcOffset, long length) {
         if (!running) {
             throw closedOrFailed();
         }
@@ -269,6 +278,23 @@ public final class MemoryMappedFileJournaler implements AutoCloseable {
                 .daemon(true)
                 .name("journal-rotator-", 0)
                 .factory();
+    }
+
+    private static Path resolveJournalPath(Path logDirectory, String filePrefix) {
+        Objects.requireNonNull(logDirectory, "logDirectory");
+        Objects.requireNonNull(filePrefix, "filePrefix");
+        if (filePrefix.isBlank()) {
+            throw new IllegalArgumentException("Journal file prefix must not be blank");
+        }
+        Path prefix = Path.of(filePrefix);
+        if (prefix.isAbsolute() || prefix.getNameCount() != 1
+                || prefix.equals(Path.of(".")) || prefix.equals(Path.of(".."))) {
+            throw new IllegalArgumentException("Journal file prefix must be a file name: " + filePrefix);
+        }
+        if (!Files.isDirectory(logDirectory)) {
+            throw new IllegalArgumentException("Journal directory does not exist: " + logDirectory);
+        }
+        return logDirectory.resolve(prefix);
     }
 
     /**

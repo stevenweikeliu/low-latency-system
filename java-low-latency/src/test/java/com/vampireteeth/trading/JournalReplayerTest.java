@@ -165,7 +165,8 @@ class JournalReplayerTest {
     @Test
     void replaysRecordsWrittenByTheProductionTradeLogger() throws Exception {
         Path journal = tempDir.resolve("logger.bin");
-        var logger = new ZeroAllocationTradeLogger(Thread::new, journal);
+        var journaler = new MemoryMappedFileJournaler(tempDir, "logger.bin", 4096L);
+        var logger = new ZeroAllocationTradeLogger(Thread::new, journaler);
         try {
             logger.logExecution(7L, 1_001L, 2_000_200L, 75L);
             logger.logSelfTradeRejected(8L, 5_001L, 5_002L, 900L);
@@ -185,6 +186,56 @@ class JournalReplayerTest {
                         + "SELF_TRADE_REJECT,8,5001,,,5002,900,\n"
                         + "ORDER_CANCELLED,9,7001,,,,,3\n"
                         + "ORDER_NEW,10,8001,1999800,120,,,\n");
+    }
+
+    @Test
+    void writesIntoTheConfiguredDirectoryAndFilePrefix() throws Exception {
+        Path logDirectory = tempDir.resolve("logs");
+        Files.createDirectories(logDirectory);
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment src = arena.allocate(64L, 8L);
+            try (MemoryMappedFileJournaler journaler =
+                         new MemoryMappedFileJournaler(logDirectory, "engine-a.bin", 80L)) {
+                append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
+                append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
+                append(journaler, src, exec(3L, 103L, 1_000_300L, 3L));
+            }
+        }
+
+        assertThat(logDirectory.resolve("engine-a.bin")).exists();
+        assertThat(logDirectory.resolve("engine-a.bin.1")).exists();
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replayAll(logDirectory.resolve("engine-a.bin"));
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_EXECUTED,1,101,1000100,1,,,\n"
+                        + "ORDER_EXECUTED,2,102,1000200,2,,,\n"
+                        + "ORDER_EXECUTED,3,103,1000300,3,,,\n");
+    }
+
+    @Test
+    void rejectsAMissingJournalDirectory() {
+        Path missing = tempDir.resolve("missing");
+
+        assertThatThrownBy(() -> new MemoryMappedFileJournaler(missing, "engine-a.bin", 4096L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Journal directory does not exist");
+    }
+
+    @Test
+    void rejectsABlankJournalFilePrefix() {
+        assertThatThrownBy(() -> new MemoryMappedFileJournaler(tempDir, " ", 4096L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Journal file prefix must not be blank");
+    }
+
+    @Test
+    void rejectsAJournalFilePrefixContainingAPath() {
+        assertThatThrownBy(() -> new MemoryMappedFileJournaler(tempDir, "nested/engine-a.bin", 4096L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Journal file prefix must be a file name");
     }
 
     @Test
@@ -297,7 +348,7 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("prep.bin");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 4096L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 4096L)) {
                 awaitExists(tempDir.resolve("prep.bin.1"));
                 assertThat(tempDir.resolve("prep.bin.2")).doesNotExist();
             }
@@ -318,7 +369,7 @@ class JournalReplayerTest {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
             try (MemoryMappedFileJournaler journaler =
-                         new MemoryMappedFileJournaler(src, base, 80L, factory)) {
+                         new MemoryMappedFileJournaler(base, 80L, factory)) {
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
                 append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
                 append(journaler, src, exec(3L, 103L, 1_000_300L, 3L)); // forces a rotation
@@ -355,7 +406,7 @@ class JournalReplayerTest {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
             try (MemoryMappedFileJournaler journaler =
-                         new MemoryMappedFileJournaler(src, base, 80L, slowFactory)) {
+                         new MemoryMappedFileJournaler(base, 80L, slowFactory)) {
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
                 append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
                 append(journaler, src, exec(3L, 103L, 1_000_300L, 3L)); // must park, not fail
@@ -399,7 +450,7 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("exact.bin");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 80L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 80L)) {
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
                 append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
 
@@ -438,7 +489,7 @@ class JournalReplayerTest {
         try (Arena arena = Arena.ofShared()) {
             MemorySegment src = arena.allocate(64L, 8L);
             try (MemoryMappedFileJournaler journaler =
-                         new MemoryMappedFileJournaler(src, base, 80L, slowFactory)) {
+                         new MemoryMappedFileJournaler(base, 80L, slowFactory)) {
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
                 append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
 
@@ -470,7 +521,7 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("existing.bin");
         try (Arena arena = Arena.ofShared()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 80L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 80L)) {
                 Files.write(tempDir.resolve("existing.bin.2"), new byte[0]); // not ours to overwrite
 
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
@@ -517,7 +568,7 @@ class JournalReplayerTest {
 
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            new MemoryMappedFileJournaler(src, base, 4096L, slowFactory).close();
+            new MemoryMappedFileJournaler(base, 4096L, slowFactory).close();
         }
 
         assertThat(threads).hasSize(1).allMatch(thread -> !thread.isAlive());
@@ -529,7 +580,7 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("broken.bin");
         try (Arena arena = Arena.ofShared()) { // the fifth append runs on its own thread
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 80L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 80L)) {
                 Files.createDirectory(tempDir.resolve("broken.bin.2")); // generation 2 cannot be opened
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
                 append(journaler, src, exec(2L, 102L, 1_000_200L, 2L));
@@ -555,7 +606,7 @@ class JournalReplayerTest {
     }
 
     @Test
-    void startsTheRotatorOnTheLoggerThreadFactory() throws Exception {
+    void startsTheRotatorAndDrainOnTheProvidedThreadFactory() throws Exception {
         var threads = new CopyOnWriteArrayList<Thread>();
         ThreadFactory factory = runnable -> {
             Thread thread = new Thread(runnable, "logger-factory");
@@ -564,7 +615,8 @@ class JournalReplayerTest {
             return thread;
         };
         Path journal = tempDir.resolve("factory.bin");
-        var logger = new ZeroAllocationTradeLogger(factory, journal);
+        var journaler = new MemoryMappedFileJournaler(tempDir, "factory.bin", 4096L, factory);
+        var logger = new ZeroAllocationTradeLogger(factory, journaler);
         try {
             logger.start();
             awaitExists(tempDir.resolve("factory.bin.1"));
@@ -589,7 +641,7 @@ class JournalReplayerTest {
         try (Arena arena = Arena.ofShared()) {
             MemorySegment src = arena.allocate(64L, 8L);
             try (MemoryMappedFileJournaler journaler =
-                         new MemoryMappedFileJournaler(src, base, 80L, neverStarts)) {
+                         new MemoryMappedFileJournaler(base, 80L, neverStarts)) {
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L));
                 append(journaler, src, exec(2L, 102L, 1_000_200L, 2L)); // A is now exactly full
 
@@ -627,7 +679,7 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("closed.bin");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 4096L);
+            MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 4096L);
             journaler.close();
             journaler.close(); // idempotent
 
@@ -642,7 +694,7 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("closed-reuse.bin");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 4096L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 4096L)) {
                 journaler.close();
 
                 Throwable first = catchThrowable(() -> append(journaler, src, exec(1L, 101L, 1_000_100L, 1L)));
@@ -662,7 +714,7 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("failure-reuse.bin");
         try (Arena arena = Arena.ofShared()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 40L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 40L)) {
                 Files.createDirectory(tempDir.resolve("failure-reuse.bin.2"));
                 append(journaler, src, exec(1L, 101L, 1_000_100L, 1L)); // fills .0
                 append(journaler, src, exec(2L, 102L, 1_000_200L, 2L)); // swaps to .1; rotator fails opening .2
@@ -696,11 +748,11 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("oversized.bin");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, base, 40L)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(base, 40L)) {
                 Throwable first = catchThrowable(
-                        () -> journaler.appendMessage(MessageLayout.MSG_TYPE_ORDER_EXECUTED, 0L, 64L));
+                        () -> journaler.appendMessage(MessageLayout.MSG_TYPE_ORDER_EXECUTED, src, 0L, 64L));
                 Throwable second = catchThrowable(
-                        () -> journaler.appendMessage(MessageLayout.MSG_TYPE_ORDER_EXECUTED, 0L, 72L));
+                        () -> journaler.appendMessage(MessageLayout.MSG_TYPE_ORDER_EXECUTED, src, 0L, 72L));
 
                 assertThat(first).isInstanceOf(IllegalArgumentException.class)
                         .hasMessage("Record does not fit in the journal file")
@@ -717,7 +769,7 @@ class JournalReplayerTest {
             MemorySegment src = arena.allocate(64L, 8L);
             assertThatThrownBy(() -> {
                 try (MemoryMappedFileJournaler ignored =
-                             new MemoryMappedFileJournaler(src, directory, 4096L)) {
+                             new MemoryMappedFileJournaler(directory, 4096L)) {
                     // expected to be rejected before a journal is opened
                 }
             }).isInstanceOf(IllegalArgumentException.class);
@@ -729,13 +781,13 @@ class JournalReplayerTest {
         Path base = tempDir.resolve("gap.bin");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler first = new MemoryMappedFileJournaler(src, base, 80L)) {
+            try (MemoryMappedFileJournaler first = new MemoryMappedFileJournaler(base, 80L)) {
                 append(first, src, exec(1L, 101L, 1_000_100L, 1L));
                 append(first, src, exec(2L, 102L, 1_000_200L, 2L));
                 awaitExists(tempDir.resolve("gap.bin.1")); // the empty generation to delete later
             }
             // .1 exists, so this run starts at .2 while .1 stays empty.
-            try (MemoryMappedFileJournaler second = new MemoryMappedFileJournaler(src, base, 80L)) {
+            try (MemoryMappedFileJournaler second = new MemoryMappedFileJournaler(base, 80L)) {
                 append(second, src, exec(3L, 103L, 1_000_300L, 3L));
                 append(second, src, exec(4L, 104L, 1_000_400L, 4L));
             }
@@ -786,7 +838,7 @@ class JournalReplayerTest {
     private void appendEntries(Path file, long capacityBytes, Entry... entries) throws Exception {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment src = arena.allocate(64L, 8L);
-            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(src, file, capacityBytes)) {
+            try (MemoryMappedFileJournaler journaler = new MemoryMappedFileJournaler(file, capacityBytes)) {
                 for (Entry entry : entries) {
                     append(journaler, src, entry);
                 }
@@ -798,7 +850,7 @@ class JournalReplayerTest {
         for (int i = 0; i < entry.fields().length; i++) {
             src.set(ValueLayout.JAVA_LONG, i * 8L, entry.fields()[i]);
         }
-        journaler.appendMessage(entry.type(), 0L, entry.fields().length * 8L);
+        journaler.appendMessage(entry.type(), src, 0L, entry.fields().length * 8L);
     }
 
     private static void awaitExists(Path path) throws InterruptedException {

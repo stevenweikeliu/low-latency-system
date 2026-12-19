@@ -12,7 +12,7 @@ import org.agrona.concurrent.ringbuffer.OneToOneRingBuffer;
 import org.agrona.concurrent.ringbuffer.RingBufferDescriptor;
 
 import java.lang.foreign.MemorySegment;
-import java.nio.file.Path;
+import java.util.Objects;
 import java.util.concurrent.ThreadFactory;
 
 /**
@@ -24,25 +24,27 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
     private static class JournalingMessageHandler implements MessageHandler {
 
         private final MemoryMappedFileJournaler journaler;
+        private final MemorySegment ringBufferSegment;
 
-        private JournalingMessageHandler(MemoryMappedFileJournaler journaler) {
+        private JournalingMessageHandler(MemoryMappedFileJournaler journaler, MemorySegment ringBufferSegment) {
             this.journaler = journaler;
+            this.ringBufferSegment = ringBufferSegment;
         }
 
         @Override
         public void onMessage(int msgTypeId, MutableDirectBuffer buffer, int index, int length) {
             switch (msgTypeId) {
                 case MessageLayout.MSG_TYPE_ORDER_EXECUTED -> {
-                    journaler.appendMessage(msgTypeId, index, MessageLayout.EXEC_MSG_LEN);
+                    journaler.appendMessage(msgTypeId, ringBufferSegment, index, MessageLayout.EXEC_MSG_LEN);
                 }
                 case MessageLayout.MSG_TYPE_SELF_TRADE_REJECT -> {
-                    journaler.appendMessage(msgTypeId, index, MessageLayout.STR_MSG_LEN);
+                    journaler.appendMessage(msgTypeId, ringBufferSegment, index, MessageLayout.STR_MSG_LEN);
                 }
                 case MessageLayout.MSG_TYPE_ORDER_CANCELLED -> {
-                    journaler.appendMessage(msgTypeId, index, MessageLayout.CANCEL_MSG_LEN);
+                    journaler.appendMessage(msgTypeId, ringBufferSegment, index, MessageLayout.CANCEL_MSG_LEN);
                 }
                 case MessageLayout.MSG_TYPE_ORDER_NEW -> {
-                    journaler.appendMessage(msgTypeId, index, MessageLayout.NEW_MSG_LEN);
+                    journaler.appendMessage(msgTypeId, ringBufferSegment, index, MessageLayout.NEW_MSG_LEN);
                 }
             }
         }
@@ -86,18 +88,18 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
 
     private volatile long droppedLogCount = 0;
 
-    public ZeroAllocationTradeLogger(ThreadFactory threadFactory) throws Exception {
-        this(threadFactory, Path.of("trading-journal.bin"));
-    }
+    /**
+     * @param journaler journaler to write to; the logger takes ownership and closes it on shutdown.
+     */
+    public ZeroAllocationTradeLogger(ThreadFactory threadFactory, MemoryMappedFileJournaler journaler) {
+        this.threadFactory = Objects.requireNonNull(threadFactory, "threadFactory");
+        this.journaler = Objects.requireNonNull(journaler, "journaler");
 
-    public ZeroAllocationTradeLogger(ThreadFactory threadFactory, Path journalPath) throws Exception {
         var directBuffer = BufferUtil.allocateDirectAligned(BUFFER_CAPACITY, 64);
         this.offHeapBuffer = new UnsafeBuffer(directBuffer);
         this.ringBufferSegment = MemorySegment.ofBuffer(directBuffer);
         this.ringBuffer = new OneToOneRingBuffer(offHeapBuffer);
-        this.threadFactory = threadFactory;
-        this.journaler = new MemoryMappedFileJournaler(this.ringBufferSegment, journalPath, (1L<<27) /*128MB*/, threadFactory);
-        this.journalingMessageHandler = new JournalingMessageHandler(journaler);
+        this.journalingMessageHandler = new JournalingMessageHandler(journaler, ringBufferSegment);
         var logDrainer = new LogDrainingAgent(ringBuffer, journalingMessageHandler);
         var idleStrategy = new BusySpinIdleStrategy();
         logDrainerRunner = new AgentRunner(idleStrategy, logDrainer, null, logDrainer);

@@ -69,7 +69,7 @@ publishOrder(...)  ──►  Order Ring (Disruptor, ProducerType.SINGLE, BusySp
         LogDrainingAgent (AgentRunner on the affinity thread factory)
                 │  memcpy each message
                 ▼
-        MemoryMappedFileJournaler → trading-journal.bin (128 MB, mapped, rolls to a new generation)
+        MemoryMappedFileJournaler → configured journal directory + file prefix (128 MB, mapped, rolls)
 ```
 
 Important details:
@@ -274,7 +274,11 @@ Domain invariants that must not regress:
 | ORDER_NEW | 4 | seq, orderId, price, quantity | 32 |
 
 `MemoryMappedFileJournaler` is single-writer and appends 8-byte-aligned records to a 128 MB
-`READ_WRITE` mapping. Rotation is double-buffered: the appender holds the current file **A**
+`READ_WRITE` mapping. It is constructed with either a full base path or a log directory plus a
+file prefix; the prefix is the exact base filename (`engine-a.bin` → `engine-a.bin`,
+`engine-a.bin.1`, ...), and the directory must already exist. The source segment is passed to
+`appendMessage`, so the journaler does not own the logger's ring buffer. Rotation is
+double-buffered: the appender holds the current file **A**
 while a rotator thread keeps **B**, the next generation (`<base>.1`, `.2`, ...), pre-opened and
 mapped. When the next record does not fit, `appendMessage` makes B current, resets the offset
 and hands A to the rotator; it never forces, unmaps, closes, opens or maps anything itself. The
@@ -297,21 +301,25 @@ rejected in the constructor.
 On open the journaler scans the directory and starts at the next unused generation, so a restart
 never appends to or clobbers an earlier run. All files are extended to the full capacity (sparse
 where the filesystem allows), so the zero-filled tail of the newest file is the end marker. The
-rotator runs on the `ThreadFactory` passed by `ZeroAllocationTradeLogger`, i.e. the pipeline's
-affinity factory, so it gets its own pinned core. `shutDown()` calls `journaler.beginClose()`
+rotator runs on the `ThreadFactory` passed to `MemoryMappedFileJournaler`; `MatchingEngine` passes
+its pipeline affinity factory to both the journaler and the logger, so the rotator gets its own
+pinned core. `shutDown()` calls `journaler.beginClose()`
 before stopping the drain agent, so a spinning appender cannot block shutdown; `close()` joins
 the rotator without a timeout, then force-closes anything still mapped (a failed unmap is
 rethrown after trying all files). `close()` is idempotent and must not be called while another
 thread is appending. Each engine start (every `Main` run, every JMH trial) leaves a new
-`trading-journal.bin[.N]`; old generations accumulate until you delete them (`.gitignore` covers
-`trading-journal.bin*` and `trading-journal.csv`). A pre-existing file at the base path is treated
-as generation 0, so the next run writes `.1` rather than overwriting it.
+`trading-journal.bin[.N]` by default; old generations accumulate until you delete them
+(`.gitignore` covers `trading-journal.bin*` and `trading-journal.csv`). A pre-existing file at
+the base path is treated as generation 0, so the next run writes `.1` rather than overwriting it.
 
 `MatchingEngine` has a constructor taking a `TradeLogger`; use it in tests to inject a
 recording/no-op logger instead of letting the engine create the default 128 MB journal in the
-working directory. Passing `null` builds the default logger on the pipeline's affinity factory.
+working directory. Passing `null` constructs the default journaler (`./trading-journal.bin`)
+on the pipeline's affinity factory and injects it into the default logger.
 
-`ZeroAllocationTradeLogger` encodes on the matching thread with `tryClaim`/`commit` and counts
+`ZeroAllocationTradeLogger` takes a `ThreadFactory` and an already-constructed
+`MemoryMappedFileJournaler`; it does not create the journaler itself and owns it, closing it in
+`shutDown()`. The logger encodes on the matching thread with `tryClaim`/`commit` and counts
 drops in `droppedLogCount` (`getDroppedLogCount()`). The drain agent runs `read(handler, 64)`
 in a `BusySpinIdleStrategy` `AgentRunner` started via `start()`. `shutDown()` calls
 `journaler.beginClose()`, closes the runner, then closes the journaler.
@@ -362,9 +370,11 @@ generation — lexical order would put `.10` before `.2`. Run it with
   generation, and the `IOException` cases. Rotation tests cover the pre-created next file,
   spinning when it is late (slow rotator factory), the never-started rotator proving no
   rotation I/O happens in `appendMessage`, multiple swaps, exact-fit boundaries, stopping the
-  rotator on close, the closed guard, a directory base path, fail-fast on a rotator error, and
-  the logger thread factory. `replaysRecordsWrittenByTheProductionTradeLogger` drives
-  `ZeroAllocationTradeLogger` end to end so writer and reader field order are checked against
+  rotator on close, the closed guard, a directory base path, fail-fast on a rotator error,
+  configured directory/prefix naming and validation, and the provided thread factory.
+  `replaysRecordsWrittenByTheProductionTradeLogger` drives
+  `ZeroAllocationTradeLogger` with an injected `MemoryMappedFileJournaler` end to end so writer
+  and reader field order are checked against
   each other.
 
 When adding matching behaviour (cancel, replace, rejects), add rule tests in `OrderMatcherTest`

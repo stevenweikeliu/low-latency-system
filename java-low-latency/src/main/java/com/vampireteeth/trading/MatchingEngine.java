@@ -5,7 +5,13 @@ import com.lmax.disruptor.RingBuffer;
 import net.openhft.affinity.AffinityStrategies;
 import net.openhft.affinity.AffinityThreadFactory;
 
+import java.nio.file.Path;
+
 public class MatchingEngine {
+
+    private static final Path DEFAULT_JOURNAL_DIRECTORY = Path.of(".");
+    private static final String DEFAULT_JOURNAL_FILE_PREFIX = "trading-journal.bin";
+    private static final long DEFAULT_JOURNAL_MAX_FILE_SIZE_BYTES = 1L << 27; // 128 MB
 
     public static final IllegalStateException CANNOT_SET_UP_ORDER_BOOK_WHEN_RUNNING =
             StacklessExceptions.illegalState("Cannot set up order book when running");
@@ -61,7 +67,14 @@ public class MatchingEngine {
         );
         this.books = new OrderBooks(ZeroAllocationOrderBook::new);
         this.running = new RunningTrackerWithVarHandle();
-        TradeLogger tradeLogger = logger != null ? logger : new ZeroAllocationTradeLogger(multiCoreThreadFactory);
+        TradeLogger tradeLogger = logger != null ? logger
+                : new ZeroAllocationTradeLogger(
+                        multiCoreThreadFactory,
+                        new MemoryMappedFileJournaler(
+                                DEFAULT_JOURNAL_DIRECTORY,
+                                DEFAULT_JOURNAL_FILE_PREFIX,
+                                DEFAULT_JOURNAL_MAX_FILE_SIZE_BYTES,
+                                multiCoreThreadFactory));
         this.pipeline = new MatchingPipeline(
                 orderBufferSize,
                 multiCoreThreadFactory,
