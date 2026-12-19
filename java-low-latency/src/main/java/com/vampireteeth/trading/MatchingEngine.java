@@ -5,11 +5,12 @@ import com.lmax.disruptor.RingBuffer;
 import net.openhft.affinity.AffinityStrategies;
 import net.openhft.affinity.AffinityThreadFactory;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 public class MatchingEngine {
 
-    private static final Path DEFAULT_JOURNAL_DIRECTORY = Path.of(".");
+    private static final Path DEFAULT_JOURNAL_DIRECTORY = Path.of("logs");
     private static final String DEFAULT_JOURNAL_FILE_PREFIX = "trading-journal.bin";
     private static final long DEFAULT_JOURNAL_MAX_FILE_SIZE_BYTES = 1L << 27; // 128 MB
 
@@ -67,14 +68,17 @@ public class MatchingEngine {
         );
         this.books = new OrderBooks(ZeroAllocationOrderBook::new);
         this.running = new RunningTrackerWithVarHandle();
-        TradeLogger tradeLogger = logger != null ? logger
-                : new ZeroAllocationTradeLogger(
-                        multiCoreThreadFactory,
-                        new MemoryMappedFileJournaler(
-                                DEFAULT_JOURNAL_DIRECTORY,
-                                DEFAULT_JOURNAL_FILE_PREFIX,
-                                DEFAULT_JOURNAL_MAX_FILE_SIZE_BYTES,
-                                multiCoreThreadFactory));
+        TradeLogger tradeLogger = logger;
+        if (tradeLogger == null) {
+            Files.createDirectories(DEFAULT_JOURNAL_DIRECTORY);
+            tradeLogger = new ZeroAllocationTradeLogger(
+                    multiCoreThreadFactory,
+                    new MemoryMappedFileJournaler(
+                            DEFAULT_JOURNAL_DIRECTORY,
+                            DEFAULT_JOURNAL_FILE_PREFIX,
+                            DEFAULT_JOURNAL_MAX_FILE_SIZE_BYTES,
+                            multiCoreThreadFactory));
+        }
         this.pipeline = new MatchingPipeline(
                 orderBufferSize,
                 multiCoreThreadFactory,

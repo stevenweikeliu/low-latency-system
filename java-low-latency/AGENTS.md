@@ -308,15 +308,16 @@ before stopping the drain agent, so a spinning appender cannot block shutdown; `
 the rotator without a timeout, then force-closes anything still mapped (a failed unmap is
 rethrown after trying all files). `close()` is idempotent and must not be called while another
 thread is appending. Each engine start (every `Main` run, every JMH trial) leaves a new
-`trading-journal.bin[.N]` by default; the JMH engine benchmark instead writes
+`logs/trading-journal.bin[.N]` by default; the JMH engine benchmark instead writes
 `logs/trading-event.bin[.N]`. Old generations accumulate until you delete them
 (`.gitignore` covers `trading-journal.bin*`, `trading-journal.csv`, and
 `logs/trading-event.bin*`). A pre-existing file at the base path is treated as generation 0, so
-the next run writes `.1` rather than overwriting it.
+the next run writes `.1` rather than overwriting it. The journaler requires its directory to
+exist; the engine's default logger path creates `logs` first.
 
 `MatchingEngine` has a constructor taking a `TradeLogger`; use it in tests to inject a
 recording/no-op logger instead of letting the engine create the default 128 MB journal in the
-working directory. Passing `null` constructs the default journaler (`./trading-journal.bin`)
+working directory. Passing `null` constructs the default journaler (`logs/trading-journal.bin`)
 on the pipeline's affinity factory and injects it into the default logger.
 
 `ZeroAllocationTradeLogger` takes a `ThreadFactory` and an already-constructed
@@ -343,7 +344,7 @@ whole roll in generation order (base, `.1`, `.2`, ...) by scanning the directory
 files, so a deleted generation does not hide later ones. Given a directory, `replayAll` picks
 up only journal-looking files (`*.bin` or `<name>.<n>`) and sorts them by base name, then numeric
 generation — lexical order would put `.10` before `.2`. Run it with
-`java -cp build/libs/java-low-latency-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.JournalReplayer trading-journal.bin`.
+`java -cp build/libs/java-low-latency-0.0.1-SNAPSHOT.jar com.vampireteeth.trading.JournalReplayer logs/trading-journal.bin`.
 
 ---
 
@@ -353,7 +354,7 @@ generation — lexical order would put `.10` before `.2`. Run it with
   `Thread.sleep(50)`, inspects collected results and `engine.getBook(0)`. Covers resting,
   crossing both directions, partial fills on both sides, the running setup guard, and two
   self-trade cases.
-  Injects a `RecordingLogger` so the suite never writes `trading-journal.bin`. Note each
+  Injects a `RecordingLogger` so the suite never writes `logs/trading-journal.bin`. Note each
   `ZeroAllocationOrderBook` preallocates 256 MB of `PriceLevel` segments, so don't create two
   engines at once in a test (the 512 MB direct-memory cap). The handler callback stores
   `OrderEvent` references in an `ArrayDeque`; keep that in mind before asserting on later events.
