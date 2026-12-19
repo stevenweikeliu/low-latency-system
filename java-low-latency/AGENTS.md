@@ -8,8 +8,8 @@ work, not for features.
 - **Disruptor** (LMAX 4.0.0): the one ingress ring buffer. No other Disruptor.
 - **Agrona** (2.6.1): off-heap `OneToOneRingBuffer` for the trade log, `Int2ObjectHashMap`,
   `IntArrayQueue`.
-- **Java 25**: `java.lang.foreign.MemorySegment` / `Arena` for off-heap order storage and the
-  memory-mapped journal.
+- **Java 25**: `java.lang.foreign.MemorySegment` / `Arena` for `OrderEvent` result slots and the
+  memory-mapped journal; `PriceLevel` order slots use a heap primitive array.
 - **net.openhft:affinity**: handler threads are pinned to distinct cores on one socket.
 - Gradle (Kotlin DSL) + Shadow plugin for a fat JAR; JMH plugin for `src/jmh`.
 
@@ -205,11 +205,11 @@ Internals:
 
 ### `PriceLevel`
 
-Per-price FIFO queue, **off-heap**: one `MemorySegment` of `512 × 64` bytes
-(`Arena.ofAuto()`) holding `orderId`, `qty`, `clientId` per slot at 8-byte offsets. `head`/`tail`
-are indices masked with `CAPACITY - 1` (power of two). Only the head order can be updated or
-removed (`updateHeadQuantity`, `removeHead`). `totalVolume` is maintained by add/fill.
-Levels are pooled and recycled with `reset(priceTicks)`.
+Per-price FIFO queue backed by one heap `long[]` of `512 × 3` longs: three longs per slot
+(`orderId`, `qty`, `clientId`) in ring order. `head`/`tail` are indices masked with
+`CAPACITY - 1` (power of two). Only the head order can be updated or removed
+(`updateHeadQuantity`, `removeHead`). `totalVolume` is maintained by add/fill. Levels are
+pooled and recycled with `reset(priceTicks)`.
 
 There is no way to remove an arbitrary order from a level — this is why cancel needs new work.
 
@@ -360,14 +360,16 @@ generation — lexical order would put `.10` before `.2`. Run it with
   crossing both directions, partial fills on both sides, the running setup guard, and two
   self-trade cases.
   Injects a `RecordingLogger` so the suite never writes `logs/trading-journal.bin`. Note each
-  `ZeroAllocationOrderBook` preallocates 256 MB of `PriceLevel` segments, so don't create two
-  engines at once in a test (the 512 MB direct-memory cap). The handler callback stores
+  `ZeroAllocationOrderBook` preallocates roughly 96 MB of heap arrays for `PriceLevel` slots,
+  so avoid creating multiple engines unnecessarily in a test. The handler callback stores
   `OrderEvent` references in an `ArrayDeque`; keep that in mind before asserting on later events.
 - `OrderMatcherTest` — direct matching-rule tests against a real `ZeroAllocationOrderBook` and
   an `OrderEvent` with no Disruptor or sleeps: resting, crossing both directions, partial fills,
   self-trade, price rejection, multi-level walk, FIFO, and the cancel result stub.
 - `TradeLoggingHandlerTest` — result-slot → `TradeLogger` mapping for every result type.
 - `OrderBooksTest` — registry create/idempotent setup/lookup with a stub book factory.
+- `PriceLevelTest` — FIFO order, head reads/updates, wrap-around, capacity rejection, and
+  reset/reuse behavior of the per-price level.
 - `MatchingPipelineTest` — matching-before-handlers routing, result propagation to the logger,
   and logger start/stop through the pipeline.
 - `ZeroAllocationOrderBookTest` — best-level cache reads, `bestBidLevel()` / `bestAskLevel()`,
@@ -395,8 +397,8 @@ and an end-to-end test in `MatchingEngineTest`; the book API alone cannot expres
 
 ## Conventions for agents
 
-- Keep the matching path allocation-free and lock-free. Pre-allocated events, primitive
-  fields, off-heap segments only.
+- Keep the matching path allocation-free and lock-free. Pre-allocated events and pooled
+  levels with primitive fields, heap arrays, or off-heap segments — never per-order allocation.
 - Never add I/O, logging-to-console, or blocking calls to `OrderMatchingHandler`/`OrderMatcher`.
 - Never use `double` for prices or `String` for symbols in the hot path.
 - Respect the "shared singleton exception with `fillInStackTrace` disabled" pattern for

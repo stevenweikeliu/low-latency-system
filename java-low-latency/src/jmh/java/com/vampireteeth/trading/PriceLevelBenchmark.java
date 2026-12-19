@@ -13,7 +13,7 @@ import org.openjdk.jmh.infra.Blackhole;
 import java.util.concurrent.TimeUnit;
 
 /**
- * JMH microbenchmarks for {@link PriceLevel}, the off-heap FIFO queue that holds the resting
+ * JMH microbenchmarks for {@link PriceLevel}, the heap-backed FIFO queue that holds the resting
  * orders of a single price on one side of the book.
  *
  * The measured methods are the ones the matching loop touches per fill: the {@code peekHead*}

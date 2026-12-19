@@ -1,13 +1,8 @@
 package com.vampireteeth.trading;
 
-
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-
 /**
  * High-performance, zero-allocation PriceLevel tracking orders at a single price point.
- * Uses parallel primitive arrays in a ring buffer layout to maintain FIFO order.
+ * Uses a heap primitive array in a ring buffer layout to maintain FIFO order.
  */
 public class PriceLevel {
 
@@ -18,18 +13,12 @@ public class PriceLevel {
     private long priceTicks;
     private long totalVolume;
 
-    // Parallel primitive arrays (Structure of Arrays)
-    // private final long[] orderIds = new long[CAPACITY];
-    // private final long[] quantities = new long[CAPACITY];
-    // private final long[] clientIds = new long[CAPACITY];
-
-    // Single off-heap array to represent orders
-    private static final int LEN_ORDER_MSG_SFT = 6; // 64 bytes to align with 64-bytes cache line
+    // Three longs per ring slot: orderId, quantity, clientId.
+    private static final int SLOT_WORDS = 3;
     private static final int OFF_ORDER_ID = 0;
-    private static final int OFF_QTY = 8;
-    private static final int OFF_CLIENT_ID = 16;
-    private final MemorySegment orderData = Arena.ofAuto()
-            .allocate(CAPACITY << LEN_ORDER_MSG_SFT, 64);
+    private static final int OFF_QTY = 1;
+    private static final int OFF_CLIENT_ID = 2;
+    private final long[] orderData = new long[CAPACITY * SLOT_WORDS];
 
     // Ring buffer head and tail pointers
     private int head = 0;
@@ -41,9 +30,9 @@ public class PriceLevel {
         this.totalVolume = 0L;
     }
 
-    // --- Off-heap order slot access (single place for the layout arithmetic) ---
+    // --- Order slot access (single place for the layout arithmetic) ---
     private static int slotOffset(int index) {
-        return index << LEN_ORDER_MSG_SFT;
+        return index * SLOT_WORDS;
     }
 
     private static int nextIndex(int index) {
@@ -51,11 +40,11 @@ public class PriceLevel {
     }
 
     private long readSlot(int index, int fieldOffset) {
-        return this.orderData.get(ValueLayout.JAVA_LONG, slotOffset(index) + fieldOffset);
+        return this.orderData[slotOffset(index) + fieldOffset];
     }
 
     private void writeSlot(int index, int fieldOffset, long value) {
-        this.orderData.set(ValueLayout.JAVA_LONG, slotOffset(index) + fieldOffset, value);
+        this.orderData[slotOffset(index) + fieldOffset] = value;
     }
 
     /**
