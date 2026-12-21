@@ -2,49 +2,16 @@ package com.vampireteeth.trading;
 
 /**
  * High-performance, zero-allocation PriceLevel tracking orders at a single price point.
- * Uses a heap primitive array in a ring buffer layout to maintain FIFO order.
+ * Delegates FIFO order storage to {@link OrderList}, an intrusive doubly linked list over
+ * fixed heap primitive slots.
  */
 public class PriceLevel {
 
-    // Power of 2 buffer capacity for fast bitwise masking
-    private static final int CAPACITY = 1 << 9; // 512
-    private static final int MASK = CAPACITY - 1;
-
     private long priceTicks;
-    private long totalVolume;
-
-    // Three longs per ring slot: orderId, quantity, clientId.
-    private static final int SLOT_WORDS = 3;
-    private static final int OFF_ORDER_ID = 0;
-    private static final int OFF_QTY = 1;
-    private static final int OFF_CLIENT_ID = 2;
-    private final long[] orderData = new long[CAPACITY * SLOT_WORDS];
-
-    // Ring buffer head and tail pointers
-    private int head = 0;
-    private int tail = 0;
-    private int count = 0;
+    private final OrderList orders = new OrderList();
 
     public PriceLevel() {
         this.priceTicks = 0L;
-        this.totalVolume = 0L;
-    }
-
-    // --- Order slot access (single place for the layout arithmetic) ---
-    private static int slotOffset(int index) {
-        return index * SLOT_WORDS;
-    }
-
-    private static int nextIndex(int index) {
-        return (index + 1) & MASK; // Fast bitwise modulo
-    }
-
-    private long readSlot(int index, int fieldOffset) {
-        return this.orderData[slotOffset(index) + fieldOffset];
-    }
-
-    private void writeSlot(int index, int fieldOffset, long value) {
-        this.orderData[slotOffset(index) + fieldOffset] = value;
     }
 
     /**
@@ -52,37 +19,32 @@ public class PriceLevel {
      */
     public void reset(long priceTicks) {
         this.priceTicks = priceTicks;
-        this.totalVolume = 0L;
-        this.head = 0;
-        this.tail = 0;
-        this.count = 0;
+        orders.reset();
     }
 
     /**
      * Appends a new limit order to the tail of the price level (FIFO).
      */
     public boolean addOrder(long orderId, long quantity, long clientId) {
-        if (count >= CAPACITY) {
-            return false; // Level queue capacity reached
-        }
-        writeSlot(tail, OFF_ORDER_ID, orderId);
-        writeSlot(tail, OFF_QTY, quantity);
-        writeSlot(tail, OFF_CLIENT_ID, clientId);
-        tail = nextIndex(tail);
-        count++;
-        totalVolume += quantity;
-        return true;
+        return addOrderSlot(orderId, quantity, clientId) != -1;
+    }
+
+    /**
+     * Appends a new order and returns its preallocated slot, or {@code -1} when full.
+     */
+    int addOrderSlot(long orderId, long quantity, long clientId) {
+        return orders.add(orderId, quantity, clientId);
     }
 
     /**
      * Reduces quantity at the head of the queue during trade execution/matching.
      */
     public void updateHeadQuantity(long qty) {
-        var qty0 = readSlot(head, OFF_QTY);
-        writeSlot(head, OFF_QTY, qty);
-        totalVolume -= qty0 - qty;
+        int head = orders.head();
         if (qty == 0) {
-            removeHead();
+            orders.remove(head);
+        } else {
+            orders.updateQuantity(head, qty);
         }
     }
 
@@ -90,9 +52,35 @@ public class PriceLevel {
      * Dequeues the head order when fully matched or cancelled.
      */
     public void removeHead() {
-        if (count == 0) return;
-        head = nextIndex(head);
-        count--;
+        if (orders.isEmpty()) {
+            return;
+        }
+        orders.remove(orders.head());
+    }
+
+    // --- Package-private slot operations for cancel/modify ---
+    long removeSlot(int slot) {
+        return orders.remove(slot);
+    }
+
+    void updateQuantity(int slot, long newQuantity) {
+        orders.updateQuantity(slot, newQuantity);
+    }
+
+    void moveToTail(int slot) {
+        orders.moveToTail(slot);
+    }
+
+    long orderIdAt(int slot) {
+        return orders.orderId(slot);
+    }
+
+    long quantityAt(int slot) {
+        return orders.quantity(slot);
+    }
+
+    long clientIdAt(int slot) {
+        return orders.clientId(slot);
     }
 
     // --- High-Speed Getters & Lookups (< 1 ns) ---
@@ -101,26 +89,26 @@ public class PriceLevel {
     }
 
     public long getTotalVolume() {
-        return totalVolume;
+        return orders.totalVolume();
     }
 
     public boolean isEmpty() {
-        return count == 0;
+        return orders.isEmpty();
     }
 
     public int getOrderCount() {
-        return count;
+        return orders.size();
     }
 
     public long peekHeadOrderId() {
-        return readSlot(head, OFF_ORDER_ID);
+        return orders.peekHeadOrderId();
     }
 
     public long peekHeadQuantity() {
-        return readSlot(head, OFF_QTY);
+        return orders.peekHeadQuantity();
     }
 
     public long peekHeadClientId() {
-        return readSlot(head, OFF_CLIENT_ID);
+        return orders.peekHeadClientId();
     }
 }
