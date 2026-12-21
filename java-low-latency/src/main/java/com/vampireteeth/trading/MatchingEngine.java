@@ -18,7 +18,6 @@ public class MatchingEngine {
             StacklessExceptions.illegalState("Cannot set up order book when running");
     public static final IllegalStateException ORDER_BOOK_NOT_FOUND =
             StacklessExceptions.illegalState("Order book not found");
-    private static final EventHandler<OrderEvent> NOOP_HANDLER = (event, sequence, endOfBatch) -> { /* no-op */};
 
     private final OrderBooks books;
     private final RingBuffer<OrderEvent> orderRing;
@@ -45,7 +44,7 @@ public class MatchingEngine {
     }
 
     public MatchingEngine(int orderBufferSize) throws Exception {
-        this(orderBufferSize, NOOP_HANDLER);
+        this(orderBufferSize, (EventHandler<OrderEvent>) null);
     }
 
     public MatchingEngine(int orderBufferSize, EventHandler<OrderEvent> orderEventHandler) throws Exception {

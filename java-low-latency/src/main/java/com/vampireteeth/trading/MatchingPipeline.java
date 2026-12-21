@@ -32,9 +32,15 @@ final class MatchingPipeline {
                 ProducerType.SINGLE,
                 new BusySpinWaitStrategy()
         );
-        this.orderDisruptor
-                .handleEventsWith(matchingHandler)
-                .then(new TradeLoggingHandler(logger), orderEventHandler);
+        if (orderEventHandler == null) {
+            this.orderDisruptor
+                    .handleEventsWith(matchingHandler)
+                    .then(new TradeLoggingHandler(logger));
+        } else {
+            this.orderDisruptor
+                    .handleEventsWith(matchingHandler)
+                    .then(new TradeLoggingHandler(logger), orderEventHandler);
+        }
         this.orderRing = orderDisruptor.getRingBuffer();
     }
 

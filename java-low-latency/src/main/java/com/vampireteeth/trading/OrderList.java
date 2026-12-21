@@ -11,7 +11,7 @@ package com.vampireteeth.trading;
  *
  * <p>Not thread-safe; owned by the matching thread.
  */
-final class OrderList {
+class OrderList {
 
     static final int CAPACITY = 1 << 9; // 512
 
@@ -80,7 +80,7 @@ final class OrderList {
      *
      * @return the allocated slot, or {@code -1} when the list is full
      */
-    int add(long orderId, long quantity, long clientId) {
+    final int add(long orderId, long quantity, long clientId) {
         int slot = allocateSlot();
         if (slot == NIL) {
             return NIL;
@@ -106,7 +106,7 @@ final class OrderList {
      *
      * @return the removed order id
      */
-    long remove(int slot) {
+    final long remove(int slot) {
         int offset = slotOffset(slot);
         long orderId = orderData[offset + OFF_ORDER_ID];
         long quantity = orderData[offset + OFF_QTY];
@@ -132,7 +132,7 @@ final class OrderList {
     /**
      * Updates the quantity of an active slot and adjusts total volume.
      */
-    void updateQuantity(int slot, long newQuantity) {
+    final void updateQuantity(int slot, long newQuantity) {
         int offset = slotOffset(slot) + OFF_QTY;
         long oldQuantity = orderData[offset];
         orderData[offset] = newQuantity;
@@ -143,7 +143,7 @@ final class OrderList {
      * Unlinks an active slot and re-appends it to the tail without freeing it.
      * No-op when the slot is already the tail (including the only order).
      */
-    void moveToTail(int slot) {
+    final void moveToTail(int slot) {
         if (slot == tail) {
             return;
         }
@@ -160,15 +160,15 @@ final class OrderList {
         tail = slot;
     }
 
-    int head() {
+    final int head() {
         return head;
     }
 
-    int tail() {
+    final int tail() {
         return tail;
     }
 
-    int size() {
+    final int size() {
         return count;
     }
 
@@ -176,19 +176,19 @@ final class OrderList {
         return count == 0;
     }
 
-    long totalVolume() {
+    final long totalVolume() {
         return totalVolume;
     }
 
-    long orderId(int slot) {
+    final long orderId(int slot) {
         return orderData[slotOffset(slot) + OFF_ORDER_ID];
     }
 
-    long quantity(int slot) {
+    final long quantity(int slot) {
         return orderData[slotOffset(slot) + OFF_QTY];
     }
 
-    long clientId(int slot) {
+    final long clientId(int slot) {
         return orderData[slotOffset(slot) + OFF_CLIENT_ID];
     }
 
@@ -208,7 +208,7 @@ final class OrderList {
      * Clears the list in O(1). Stale slot contents are ignored and overwritten on
      * allocation; all 512 slots become available again.
      */
-    void reset() {
+    final void reset() {
         head = NIL;
         tail = NIL;
         freeHead = NIL;

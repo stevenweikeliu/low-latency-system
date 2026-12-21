@@ -2,13 +2,12 @@ package com.vampireteeth.trading;
 
 /**
  * High-performance, zero-allocation PriceLevel tracking orders at a single price point.
- * Delegates FIFO order storage to {@link OrderList}, an intrusive doubly linked list over
- * fixed heap primitive slots.
+ * Extends {@link OrderList} so the intrusive order storage lives directly in the level
+ * object, avoiding a separate {@code OrderList} reference on every access.
  */
-public class PriceLevel {
+public class PriceLevel extends OrderList {
 
     private long priceTicks;
-    private final OrderList orders = new OrderList();
 
     public PriceLevel() {
         this.priceTicks = 0L;
@@ -19,7 +18,7 @@ public class PriceLevel {
      */
     public void reset(long priceTicks) {
         this.priceTicks = priceTicks;
-        orders.reset();
+        super.reset();
     }
 
     void setPriceTicks(long priceTicks) {
@@ -37,18 +36,18 @@ public class PriceLevel {
      * Appends a new order and returns its preallocated slot, or {@code -1} when full.
      */
     int addOrderSlot(long orderId, long quantity, long clientId) {
-        return orders.add(orderId, quantity, clientId);
+        return add(orderId, quantity, clientId);
     }
 
     /**
      * Reduces quantity at the head of the queue during trade execution/matching.
      */
     public void updateHeadQuantity(long qty) {
-        int head = orders.head();
+        int headSlot = head();
         if (qty == 0) {
-            orders.remove(head);
+            remove(headSlot);
         } else {
-            orders.updateQuantity(head, qty);
+            updateQuantity(headSlot, qty);
         }
     }
 
@@ -56,35 +55,27 @@ public class PriceLevel {
      * Dequeues the head order when fully matched or cancelled.
      */
     public void removeHead() {
-        if (orders.isEmpty()) {
+        if (isEmpty()) {
             return;
         }
-        orders.remove(orders.head());
+        remove(head());
     }
 
     // --- Package-private slot operations for cancel/modify ---
     long removeSlot(int slot) {
-        return orders.remove(slot);
-    }
-
-    void updateQuantity(int slot, long newQuantity) {
-        orders.updateQuantity(slot, newQuantity);
-    }
-
-    void moveToTail(int slot) {
-        orders.moveToTail(slot);
+        return remove(slot);
     }
 
     long orderIdAt(int slot) {
-        return orders.orderId(slot);
+        return orderId(slot);
     }
 
     long quantityAt(int slot) {
-        return orders.quantity(slot);
+        return quantity(slot);
     }
 
     long clientIdAt(int slot) {
-        return orders.clientId(slot);
+        return clientId(slot);
     }
 
     // --- High-Speed Getters & Lookups (< 1 ns) ---
@@ -93,26 +84,30 @@ public class PriceLevel {
     }
 
     public long getTotalVolume() {
-        return orders.totalVolume();
+        return totalVolume();
     }
 
+    @Override
     public boolean isEmpty() {
-        return orders.isEmpty();
+        return super.isEmpty();
     }
 
     public int getOrderCount() {
-        return orders.size();
+        return size();
     }
 
+    @Override
     public long peekHeadOrderId() {
-        return orders.peekHeadOrderId();
+        return super.peekHeadOrderId();
     }
 
+    @Override
     public long peekHeadQuantity() {
-        return orders.peekHeadQuantity();
+        return super.peekHeadQuantity();
     }
 
+    @Override
     public long peekHeadClientId() {
-        return orders.peekHeadClientId();
+        return super.peekHeadClientId();
     }
 }

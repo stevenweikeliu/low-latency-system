@@ -99,10 +99,11 @@ Status legend: `[ ]` open, `[x]` fixed, `[-]` declined / out of scope.
 
 - **Critical #1 fixed via TDD** (red: `OrderMatcherTest` failed on
   `restingOrderId(0)`/`restingOrderId(1)`; green: full `./gradlew test` passes).
-- **`MatchingEngineBenchmark` mixed feed** now generates roughly 70% NEW, 15% CANCEL,
-  15% MODIFY events. Cancel/modify target previously issued NEW order ids from a recent
-  64-order window; half of modifies keep the target's resting price/side to exercise the
-  in-place/tail branches and half exercise cancel-and-rematch.
+- **`MatchingEngineBenchmark` mixed feed** uses a deterministic seeded feed (`MatchingOrderFeed`,
+  seed 42) with roughly 40% NEW, 30% CANCEL, 30% MODIFY events. Cancel/modify target previously
+  issued NEW order ids from a recent 64-order window; half of modifies keep the target's
+  resting price/side to exercise the in-place/tail branches and half exercise cancel-and-rematch.
+  The feed generator is covered by `MatchingOrderFeedTest` (determinism, action mix, target ids).
 - **Full JMH run** (`./gradlew jmh -PjmhInclude=MatchingEngineBenchmark`):
   `avgt 216.288 ± 10.874 ns/op`, `sample 220.557 ± 9.086 ns/op`,
   `gc.alloc.rate.norm 0.484 ± 0.708 B/op` (avg), 0 GC counts. Reduced-run journal replay
@@ -122,6 +123,46 @@ Status legend: `[ ]` open, `[x]` fixed, `[-]` declined / out of scope.
   and `getPriceTicks` dropped out of the matching-thread top 15; hash-map work remains
   ~17% of matching samples. The publish path is not bottlenecked by matching, so improving
   the matching thread does not move the current publish-latency score.
+- **Benchmark rework (TDD)**:
+  - `MatchingOrderFeed` deterministic 40/30/30 feed shared by benchmarks; invariant tests added.
+  - `MatchingPipeline`/`MatchingEngine` now skip the downstream user-handler stage when no
+    handler is supplied (saves an idle pinned spinner); covered by `MatchingPipelineTest`.
+  - `MatchingEngineBenchmark` now uses the deterministic feed, no-op logger and no user
+    handler; no journal files/disk I/O are produced.
+  - Added `MatchingEngineEndToEndBenchmark`: small ring for backpressure, waits for every
+    event to pass matching + completion handler, no-op logger, fresh engine/books per JMH
+    iteration, per-invocation order-id offsets to avoid collisions.
+  - Removed the `stack` profiler from the Gradle JMH config (GC + JFR remain).
+- **Latest benchmark results**:
+  - `MatchingEngineBenchmark.testOrder` (publish path): `avgt 153.256 ± 7.607 ns/op`,
+    `sample 152.711 ± 3.138 ns/op`, `gc.alloc.rate.norm 0.069 B/op`, 0 GC counts.
+  - `MatchingEngineEndToEndBenchmark.endToEnd`: `avgt 199.032 ± 4.653 ns/op`,
+    `sample 199.549 ± 2.766 ns/op`. Its GC metrics include the per-iteration engine/book
+    allocation (`26.98 B/op`, 30 GC counts), so they are not steady-state matching
+    allocation numbers.
+
+- **Order-id index experiment (TDD, reverted)**: tested replacing Agrona `Long2LongHashMap`
+  with a custom `LongLongOrderIndex` — final interleaved `long[]` key/value table, linear
+  probing, backward-shift deletion, 0.65 load factor, 1<<12 initial capacity. Tests covered
+  put/get/remove/conditional-remove, resizing, wrap-around deletions, and 50k randomized
+  operations against a reference map.
+  - E2E result: `199.032 ± 4.653 → 188.656 ± 1.300 ns/op` (~5.2% faster),
+    sample `199.549 ± 2.766 → 190.128 ± 2.753 ns/op`.
+  - Reverted after user cost/benefit review: ~5% gain was not worth a custom ~200-line
+    hash table and its correctness/maintenance risk. Baseline remains Agrona's map (~199 ns/op).
+  - E2E JFR still shows index operations ~37% of matching samples (`remove` 14.6%,
+    `get` 12.3%, `putIfAbsent` 9.4%); level/`OrderList` path is ~35% aggregate.
+  - Capacity probe: per-book active orders grow to ~600k over a 10s iteration, landing on a
+    1M-capacity map (~0.58 load), so simple Agrona load-factor tuning has little headroom.
+
+- **OrderList/PriceLevel flatten (kept)**: `PriceLevel` now extends `OrderList` and owns
+  the intrusive list state directly (removed the `OrderList orders` field and forwarding
+  wrappers; hot list methods marked final). E2E result:
+  `199.032 ± 4.653 → 193.432 ± 1.779 ns/op` (~2.8% faster), sample
+  `199.549 ± 2.766 → 193.015 ± 2.790 ns/op` (~3.3% faster). Complexity is lower than
+  before (no custom algorithm), so kept. JFR shows the `PriceLevel.addOrderSlot` wrapper
+  samples disappeared; remaining path is `OrderList.add` 14.6%, `OrderList.allocateSlot`
+  8.4%, `PriceLevelPool.get` 3.8%, insert paths ~5.1%, `peekHeadClientId` 2.8%.
 
 ## JFR analysis — MatchingEngineBenchmark (2026-12-21)
 
@@ -157,6 +198,37 @@ Recordings: `build/reports/jmh/jfr/com.vampireteeth.trading.MatchingEngineBenchm
 - **Not an allocation problem**: 0 GC counts, 0.484 B/op normalised allocation; allocation
   samples are dominated by the JMH stack profiler itself.
 
+### New benchmark JFR analysis (40/30/30 deterministic feed)
+
+Recordings: `MatchingEngineEndToEndBenchmark.endToEnd-{AverageTime,SampleTime}` and
+`MatchingEngineBenchmark.testOrder-{AverageTime,SampleTime}`.
+
+- **End-to-end benchmark now exposes matching as the bottleneck**: publish-only is
+  ~153 ns/op, end-to-end ~199 ns/op; matching thread has no wait samples, while trade logging
+  and completion handler wait 78% / 89% of their samples respectively.
+- **Order-id index is now the clear top target** (~37% of matching-thread samples in E2E):
+  `Long2LongHashMap.remove` 16.2%, `get` 12.6%, `putIfAbsent` 8.4% (30% cancel + 30% modify
+  means more lookups/removals per new order than the old feed). Next experiments: tune
+  Agrona map initial capacity/load factor, then benchmark a custom primitive table
+  (bucket-chain or tombstone open addressing) that avoids `compactChain` on removal.
+- **Level/order-list path ~35-40% aggregate**: `OrderList.add` 12.9%,
+  `PriceLevel.addOrderSlot` 7.6%, `PriceLevelPool.get` 4.5%, insert paths 4.7%,
+  `peekHeadClientId` 2.9%, `releaseEmptyLevel` 1.8%, `allocateSlot` 1.7%,
+  `getPriceTicks` 1.6%. Remaining work here is cache/layout locality and indirection
+  (`PriceLevel -> OrderList -> long[]`), not redundant resets (already removed).
+- **Logging/FFM is not the E2E bottleneck**: logging thread still spends ~7% of its samples
+  in `Unsafe.getIntUnaligned` result reads, but waits 78% of the time; defer heap result
+  storage until logging or real-journal throughput becomes limiting.
+- **Spinning threads still burn cores**: no-op logging and completion handler stages each
+  spin ~12.5% of machine CPU (one core each) despite waiting most of the time. Configurable
+  non-matching wait strategies or skipping the no-op logging stage can free those cores.
+- **Benchmark noise improved**: VM operations dropped from ~4.3k to ~103 and allocation
+  samples are now setup-related (`Cleaner.register` 58%, `MemorySegment` arena 16%,
+  `OrderList` 13%, `Long2LongHashMap` 12%) rather than stack-profiler thread dumps.
+  E2E GC metrics still include per-JMh-iteration engine/book allocation; ignore
+  `gc.alloc.rate.norm` / GC counts for E2E and use the publish benchmark for steady-state
+  allocation (0.069 B/op, 0 GC).
+
 ### Suggested order
 
 1. Single-probe `cancelOrder` + cancel-by-location from `OrderModifier`; remove redundant
@@ -167,6 +239,8 @@ Recordings: `build/reports/jmh/jfr/com.vampireteeth.trading.MatchingEngineBenchm
    non-hot stages; pin/isolate benchmark workers if using affinity.
 4. Clean benchmark profiler/journal setup, then re-run the mixed-feed benchmark after each
    change.
+5. Use `MatchingEngineEndToEndBenchmark` (matching-bound) for matching-path optimizations and
+   `MatchingEngineBenchmark` (publish-bound) for producer-path changes.
 
 ## Recommendations
 

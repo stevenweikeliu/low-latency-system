@@ -52,7 +52,9 @@ jmh {
         "--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
         "--add-exports=java.base/sun.misc=ALL-UNNAMED"
     ))
-	profilers.set(listOf("gc", "stack", "jfr:dir=build/reports/jmh/jfr")) // Enables GC allocation profiling (\`gc.alloc.rate.norm\`)
+	// GC + JFR cover allocation and stacks without the stack profiler's periodic thread dumps
+	// (which add thousands of VM operations and dominate allocation samples).
+	profilers.set(listOf("gc", "jfr:dir=build/reports/jmh/jfr"))
 	// Run a subset instead of every benchmark:
 	//   ./gradlew jmh -PjmhInclude=PriceLevelBenchmark
 	//   ./gradlew jmh -PjmhInclude=PriceLevelBenchmark.peekHeadOrderId

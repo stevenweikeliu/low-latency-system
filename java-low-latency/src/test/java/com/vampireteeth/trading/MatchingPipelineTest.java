@@ -61,6 +61,40 @@ class MatchingPipelineTest {
     }
 
     @Test
+    void runsMatchingAndLoggingWhenNoUserHandlerIsProvided() throws Exception {
+        CountDownLatch logged = new CountDownLatch(1);
+        RecordingLogger logger = new RecordingLogger(logged);
+        MatchingPipeline pipeline = new MatchingPipeline(
+                16,
+                DAEMON_THREADS,
+                (event, seq, endOfBatch) -> {
+                    event.setNewOrderResult();
+                    event.incResultCount();
+                },
+                logger,
+                null);
+        pipeline.start();
+        try {
+            RingBuffer<OrderEvent> ring = pipeline.ringBuffer();
+            long seq = ring.next();
+            try {
+                OrderEvent event = ring.get(seq);
+                event.reset();
+                event.orderId = 1L;
+                event.priceTicks = 2_000_200L;
+            } finally {
+                ring.publish(seq);
+            }
+
+            assertThat(logged.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(logger.newOrders).containsExactly(
+                    "seq=" + seq + " orderId=1 price=2000200 qty=0");
+        } finally {
+            pipeline.shutDown();
+        }
+    }
+
+    @Test
     void startsAndStopsTheLoggerWithThePipeline() {
         RecordingLogger logger = new RecordingLogger(null);
         MatchingPipeline pipeline = new MatchingPipeline(
