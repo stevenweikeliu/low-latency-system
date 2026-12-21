@@ -47,7 +47,6 @@ public class OrderEventBenchmark {
     private static final long ORDER_QTY = 100L;
     private static final long RESTING_ORDER_ID = 777L;
     private static final long RESTING_CLIENT_ID = 42L;
-    private static final int SIDE_BUY = 0;
     /** Mirrors OrderEvent's private MAX_RESULT_COUNT. */
     private static final int MAX_RESULT_COUNT = 16;
     /** First slot the matcher fills; the slot the loggers read in the common case. */
@@ -67,7 +66,7 @@ public class OrderEventBenchmark {
         public void setUp() {
             event.reset();
             event.quantity = ORDER_QTY;
-            event.side = SIDE_BUY;
+            event.side = Side.BUY;
             for (int i = 0; i < MAX_RESULT_COUNT; i++) {
                 commitExecutionResult(event);
             }
@@ -83,7 +82,7 @@ public class OrderEventBenchmark {
         public void setUp() {
             event.reset();
             event.quantity = ORDER_QTY;
-            event.side = SIDE_BUY;
+            event.side = Side.BUY;
         }
     }
 

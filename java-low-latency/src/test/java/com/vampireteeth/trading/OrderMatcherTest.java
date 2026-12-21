@@ -8,9 +8,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class OrderMatcherTest {
 
-    private static final int BUY = 0;
-    private static final int SELL = 1;
-
     private final OrderMatcher matcher = new OrderMatcher();
     private ZeroAllocationOrderBook book;
 
@@ -28,14 +25,14 @@ class OrderMatcherTest {
         event.priceTicks = price;
         event.quantity = quantity;
         event.side = side;
-        event.action = 0;
+        event.action = OrderAction.NEW;
         event.seq = orderId;
         return event;
     }
 
     @Test
     void restsANonCrossingBuyOrder() {
-        OrderEvent buy = newOrder(1, 100, BUY, 1_999_800, 100);
+        OrderEvent buy = newOrder(1, 100, Side.BUY, 1_999_800, 100);
 
         matcher.match(book, buy);
 
@@ -50,7 +47,7 @@ class OrderMatcherTest {
 
     @Test
     void restsANonCrossingSellOrder() {
-        OrderEvent sell = newOrder(1, 100, SELL, 2_000_200, 100);
+        OrderEvent sell = newOrder(1, 100, Side.SELL, 2_000_200, 100);
 
         matcher.match(book, sell);
 
@@ -65,8 +62,8 @@ class OrderMatcherTest {
 
     @Test
     void crossingBuyFillsAtTheRestingAskPriceAndClearsBothSides() {
-        matcher.match(book, newOrder(1, 100, SELL, 2_000_200, 100));
-        OrderEvent buy = newOrder(2, 200, BUY, 2_010_200, 100);
+        matcher.match(book, newOrder(1, 100, Side.SELL, 2_000_200, 100));
+        OrderEvent buy = newOrder(2, 200, Side.BUY, 2_010_200, 100);
 
         matcher.match(book, buy);
 
@@ -84,8 +81,8 @@ class OrderMatcherTest {
 
     @Test
     void crossingSellFillsAtTheRestingBidPriceAndClearsBothSides() {
-        matcher.match(book, newOrder(1, 100, BUY, 2_010_200, 100));
-        OrderEvent sell = newOrder(2, 200, SELL, 2_000_200, 100);
+        matcher.match(book, newOrder(1, 100, Side.BUY, 2_010_200, 100));
+        OrderEvent sell = newOrder(2, 200, Side.SELL, 2_000_200, 100);
 
         matcher.match(book, sell);
 
@@ -102,8 +99,8 @@ class OrderMatcherTest {
 
     @Test
     void partialBuyFillRestsTheResidualOnTheBid() {
-        matcher.match(book, newOrder(1, 100, SELL, 2_000_200, 100));
-        OrderEvent buy = newOrder(2, 200, BUY, 2_010_200, 200);
+        matcher.match(book, newOrder(1, 100, Side.SELL, 2_000_200, 100));
+        OrderEvent buy = newOrder(2, 200, Side.BUY, 2_010_200, 200);
 
         matcher.match(book, buy);
 
@@ -122,8 +119,8 @@ class OrderMatcherTest {
 
     @Test
     void partialSellFillRestsTheResidualOnTheAsk() {
-        matcher.match(book, newOrder(1, 100, BUY, 2_010_200, 100));
-        OrderEvent sell = newOrder(2, 200, SELL, 2_000_200, 150);
+        matcher.match(book, newOrder(1, 100, Side.BUY, 2_010_200, 100));
+        OrderEvent sell = newOrder(2, 200, Side.SELL, 2_000_200, 150);
 
         matcher.match(book, sell);
 
@@ -142,8 +139,8 @@ class OrderMatcherTest {
 
     @Test
     void selfTradeRejectsTheAggressorAndLeavesTheRestingOrderUntouched() {
-        matcher.match(book, newOrder(1, 100, SELL, 1_999_800, 100));
-        OrderEvent buy = newOrder(2, 100, BUY, 2_000_200, 100);
+        matcher.match(book, newOrder(1, 100, Side.SELL, 1_999_800, 100));
+        OrderEvent buy = newOrder(2, 100, Side.BUY, 2_000_200, 100);
 
         matcher.match(book, buy);
 
@@ -157,9 +154,9 @@ class OrderMatcherTest {
 
     @Test
     void partialFillThenSelfTradeCancelsTheRestingResidual() {
-        matcher.match(book, newOrder(1, 101, SELL, 1_999_200, 100));
-        matcher.match(book, newOrder(2, 100, SELL, 1_999_800, 100));
-        OrderEvent buy = newOrder(3, 100, BUY, 2_000_200, 200);
+        matcher.match(book, newOrder(1, 101, Side.SELL, 1_999_200, 100));
+        matcher.match(book, newOrder(2, 100, Side.SELL, 1_999_800, 100));
+        OrderEvent buy = newOrder(3, 100, Side.BUY, 2_000_200, 200);
 
         matcher.match(book, buy);
 
@@ -177,7 +174,7 @@ class OrderMatcherTest {
 
     @Test
     void rejectsAnOrderOutsideThePriceRange() {
-        OrderEvent buy = newOrder(1, 100, BUY, 1_900_000, 100);
+        OrderEvent buy = newOrder(1, 100, Side.BUY, 1_900_000, 100);
 
         matcher.match(book, buy);
 
@@ -189,9 +186,9 @@ class OrderMatcherTest {
 
     @Test
     void walksMultiplePriceLevelsInPriceOrder() {
-        matcher.match(book, newOrder(1, 100, SELL, 2_000_000, 50));
-        matcher.match(book, newOrder(2, 200, SELL, 2_000_200, 50));
-        OrderEvent buy = newOrder(3, 300, BUY, 2_000_200, 100);
+        matcher.match(book, newOrder(1, 100, Side.SELL, 2_000_000, 50));
+        matcher.match(book, newOrder(2, 200, Side.SELL, 2_000_200, 50));
+        OrderEvent buy = newOrder(3, 300, Side.BUY, 2_000_200, 100);
 
         matcher.match(book, buy);
 
@@ -208,9 +205,9 @@ class OrderMatcherTest {
 
     @Test
     void fillsOrdersAtTheSamePriceInFifoOrder() {
-        matcher.match(book, newOrder(1, 100, SELL, 2_000_200, 50));
-        matcher.match(book, newOrder(2, 200, SELL, 2_000_200, 50));
-        OrderEvent buy = newOrder(3, 300, BUY, 2_000_200, 100);
+        matcher.match(book, newOrder(1, 100, Side.SELL, 2_000_200, 50));
+        matcher.match(book, newOrder(2, 200, Side.SELL, 2_000_200, 50));
+        OrderEvent buy = newOrder(3, 300, Side.BUY, 2_000_200, 100);
 
         matcher.match(book, buy);
 
@@ -227,8 +224,8 @@ class OrderMatcherTest {
 
     @Test
     void cancelMarksTheEventCancelled() {
-        OrderEvent cancel = newOrder(1, 100, SELL, 2_000_200, 100);
-        cancel.action = 1;
+        OrderEvent cancel = newOrder(1, 100, Side.SELL, 2_000_200, 100);
+        cancel.action = OrderAction.CANCEL;
 
         matcher.match(book, cancel);
 

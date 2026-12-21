@@ -20,8 +20,8 @@ public class OrderEvent {
     int symbolId;
     long priceTicks;   // fixed-point: price * 10_000 (4 decimal places)
     long quantity;
-    int side;          // 0 = BUY, 1 = SELL
-    int action;        // 0 = NEW, 1 = CANCEL, 2 = REPLACE
+    int side;          // Side.BUY or Side.SELL
+    int action;        // OrderAction.NEW, CANCEL, or MODIFY
     long seq;          // arrival sequence (time-priority tiebreaker)
 
     private static final int MAX_RESULT_COUNT = 16;
@@ -88,8 +88,8 @@ public class OrderEvent {
         symbolId = 0;
         priceTicks = 0;
         quantity = 0;
-        side = 0;
-        action = 0;
+        side = Side.BUY;
+        action = OrderAction.NEW;
         seq = 0;
 
         resultCount = 0;
@@ -162,13 +162,13 @@ public class OrderEvent {
     public long sellOrderId(int i) {
         if (!hasResult(i)) return 0;
         var restingOrderId = getLong(i, OFF_RESTING_ORDER_ID);
-        return side == 0 /*is buy*/ ? restingOrderId : orderId;
+        return side == Side.BUY ? restingOrderId : orderId;
     }
 
     public long buyOrderId(int i) {
         if (!hasResult(i)) return 0;
         var restingOrderId = getLong(i, OFF_RESTING_ORDER_ID);
-        return side == 0 /*is buy*/ ? orderId : restingOrderId;
+        return side == Side.BUY ? orderId : restingOrderId;
     }
 
     public long remainingQty() {

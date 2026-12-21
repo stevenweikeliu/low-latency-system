@@ -64,7 +64,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
 
     @Override
     public void insertNewOrder(long orderId, long clientId, long price, long qty, long seq, int side) {
-        if (side == 0) {
+        if (side == Side.BUY) {
             // BUY
             insertBuy(orderId, clientId, price, qty);
         } else {

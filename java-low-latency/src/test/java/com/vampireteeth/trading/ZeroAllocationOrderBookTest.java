@@ -7,14 +7,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class ZeroAllocationOrderBookTest {
 
-    private static final int BUY = 0;
-    private static final int SELL = 1;
-
     @Test
     void bestAskAtPriceIndexZeroIsVisible() {
         var book = new ZeroAllocationOrderBook(0);
 
-        book.insertNewOrder(1, 100, 0, 25, 0, SELL);
+        book.insertNewOrder(1, 100, 0, 25, 0, Side.SELL);
 
         assertThat(book.bestAsk()).isZero();
         assertThat(book.bestAskOrderId()).isEqualTo(1);
@@ -27,7 +24,7 @@ class ZeroAllocationOrderBookTest {
     void bestBidAtPriceIndexZeroIsVisible() {
         var book = new ZeroAllocationOrderBook(0);
 
-        book.insertNewOrder(1, 100, 0, 25, 0, BUY);
+        book.insertNewOrder(1, 100, 0, 25, 0, Side.BUY);
 
         assertThat(book.bestBid()).isZero();
         assertThat(book.bestBidOrderId()).isEqualTo(1);
@@ -40,8 +37,8 @@ class ZeroAllocationOrderBookTest {
     void bestAskLevelExposesTheHeadOrderAtTheBestPrice() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
 
-        book.insertNewOrder(1, 100, 2_000_000, 10, 0, SELL);
-        book.insertNewOrder(2, 200, 2_000_100, 20, 0, SELL);
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_100, 20, 0, Side.SELL);
 
         PriceLevel level = book.bestAskLevel();
 
@@ -56,8 +53,8 @@ class ZeroAllocationOrderBookTest {
     void bestBidLevelExposesTheHeadOrderAtTheBestPrice() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
 
-        book.insertNewOrder(1, 100, 1_999_800, 10, 0, BUY);
-        book.insertNewOrder(2, 200, 1_999_700, 20, 0, BUY);
+        book.insertNewOrder(1, 100, 1_999_800, 10, 0, Side.BUY);
+        book.insertNewOrder(2, 200, 1_999_700, 20, 0, Side.BUY);
 
         PriceLevel level = book.bestBidLevel();
 
@@ -80,8 +77,8 @@ class ZeroAllocationOrderBookTest {
     void ordersAtTheSamePriceShareOnePriceLevel() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
 
-        book.insertNewOrder(1, 100, 2_000_000, 10, 0, SELL);
-        book.insertNewOrder(2, 200, 2_000_000, 20, 0, SELL);
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
 
         assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(2);
     }
@@ -90,8 +87,8 @@ class ZeroAllocationOrderBookTest {
     void bestAskFallsBackToTheNextLevelWhenTheBestLevelIsFilled() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
 
-        book.insertNewOrder(1, 100, 2_000_000, 10, 0, SELL);
-        book.insertNewOrder(2, 200, 2_000_100, 20, 0, SELL);
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_100, 20, 0, Side.SELL);
 
         book.updateBestAsk(0);
 
@@ -104,8 +101,8 @@ class ZeroAllocationOrderBookTest {
     void bestBidFallsBackToTheNextLevelWhenTheBestLevelIsFilled() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
 
-        book.insertNewOrder(1, 100, 1_999_800, 10, 0, BUY);
-        book.insertNewOrder(2, 200, 1_999_700, 20, 0, BUY);
+        book.insertNewOrder(1, 100, 1_999_800, 10, 0, Side.BUY);
+        book.insertNewOrder(2, 200, 1_999_700, 20, 0, Side.BUY);
 
         book.updateBestBid(0);
 
@@ -117,7 +114,7 @@ class ZeroAllocationOrderBookTest {
     @Test
     void partialFillKeepsTheSameBestLevelWithTheRemainingQuantity() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
-        book.insertNewOrder(1, 100, 2_000_000, 10, 0, SELL);
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
 
         book.updateBestAsk(4);
 

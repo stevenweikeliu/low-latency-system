@@ -20,8 +20,8 @@ class TradeLoggingHandlerTest {
         event.symbolId = 0;
         event.priceTicks = 2_010_200L;
         event.quantity = 100L;
-        event.side = 0;
-        event.action = 0;
+        event.side = Side.BUY;
+        event.action = OrderAction.NEW;
         event.seq = 77L;
         return event;
     }

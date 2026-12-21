@@ -60,7 +60,7 @@ public class MatchingEngineBenchmark {
     @Setup(Level.Trial)
     public void setup(Blackhole bh) throws Exception {
         clientIds = new int[]{100, 200, 300, 400}; // must be of size of power of 2
-        sides = new int[]{0,1}; // must be of size of power of 2
+        sides = new int[]{Side.BUY, Side.SELL}; // must be of size of power of 2
         symbols = new int[]{0,1,2,3,4,5,6,7}; // must be of size of power of 2
         priceMeans = new double[] {200.00, 220.00, 195.00, 155.00, 160.00, 202.00, 220.00, 175.00}; // priceMean for each symbol
         stdDevs = new double[] {.20, .25, .30, .20, .15, .35, .20, .15}; // stdDev for each symbol
@@ -129,7 +129,7 @@ public class MatchingEngineBenchmark {
             int clientId = clientIds[clientIdIdxes[i]];
             int side = sides[sideIdxes[i]];
             int symbol = symbols[symbolsIdxes[i]];
-            long r = engine.publishOrder(i, clientId, symbol, priceTicks[i], quantities[i], side, 0);  // SELL 100 @ 200.02
+            long r = engine.publishOrder(i, clientId, symbol, priceTicks[i], quantities[i], side, OrderAction.NEW);
             bh.consume(r);
         }
     }

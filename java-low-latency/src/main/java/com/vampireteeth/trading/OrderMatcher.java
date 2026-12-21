@@ -8,16 +8,16 @@ final class OrderMatcher {
 
     void match(OrderBook book, OrderEvent event) {
         switch (event.action()) {
-            case 0: // NEW
+            case OrderAction.NEW:
                 handleNew(book, event);
                 break;
-            case 1: // CANCEL
+            case OrderAction.CANCEL:
                 // TODO: remove from book by orderId
                 event.setCancelled();
                 event.incResultCount();
                 break;
-            case 2: // REPLACE
-                // TODO: cancel + re-insert
+            case OrderAction.MODIFY:
+                // TODO: unified modify (cancel + re-insert)
                 break;
         }
     }
@@ -34,7 +34,7 @@ final class OrderMatcher {
             event.incResultCount();
             return;
         }
-        if (side == 0) {
+        if (side == Side.BUY) {
             // BUY: walk the ASK side
             handleBuy(book, remaining, price, clientId, orderId, event);
         } else {
@@ -73,7 +73,7 @@ final class OrderMatcher {
         // Residual rests on the bid side
         if (remaining > 0 && !event.isCancelled()) {
             try {
-                book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), 0);
+                book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), Side.BUY);
                 event.setNewOrderResult();
                 event.incResultCount();
             } catch (RuntimeException e) {
@@ -110,7 +110,7 @@ final class OrderMatcher {
         }
         if (remaining > 0 && !event.isCancelled()) {
             try {
-                book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), 1);
+                book.insertNewOrder(orderId, clientId, price, remaining, event.seq(), Side.SELL);
                 event.setNewOrderResult();
                 event.incResultCount();
             } catch (RuntimeException e) {

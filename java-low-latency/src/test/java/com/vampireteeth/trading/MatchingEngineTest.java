@@ -53,8 +53,8 @@ class MatchingEngineTest {
 
     @Test
     void shouldNotMatchAndRestingWhenBuyPriceIsSmallerThanBestAsks() {
-        engine.publishOrder(1, 100, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
-        engine.publishOrder(2, 200, 0, ticks(199.98), 100, 0, 0);  // BUY 100 @ 199.98
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 200.02
+        engine.publishOrder(2, 200, 0, ticks(199.98), 100, Side.BUY, OrderAction.NEW);  // BUY 100 @ 199.98
         sleep(50);
         assertThat(trades).isEmpty();
         var book = engine.getBook(0);
@@ -64,8 +64,8 @@ class MatchingEngineTest {
 
     @Test
     void shouldMatchAndTradeWhenBuyPriceIsGreaterThanOrEqualToBestAsks() {
-        engine.publishOrder(1, 100, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
-        engine.publishOrder(2, 200, 0, ticks(201.02), 100, 0, 0);  // BUY 100 @ 201.02
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 200.02
+        engine.publishOrder(2, 200, 0, ticks(201.02), 100, Side.BUY, OrderAction.NEW);  // BUY 100 @ 201.02
         sleep(50);
         assertThat(trades).isNotEmpty();
         var trade = trades.peek();
@@ -80,8 +80,8 @@ class MatchingEngineTest {
 
     @Test
     void shouldTradeAndBuyOrderWhenPatialExecuted() {
-        engine.publishOrder(1, 100, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
-        engine.publishOrder(2, 200, 0, ticks(201.02), 200, 0, 0);  // BUY 100 @ 201.02
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 200.02
+        engine.publishOrder(2, 200, 0, ticks(201.02), 200, Side.BUY, OrderAction.NEW);  // BUY 100 @ 201.02
         sleep(50);
         assertThat(trades).isNotEmpty();
         var trade = trades.peek();
@@ -97,8 +97,8 @@ class MatchingEngineTest {
 
     @Test
     void shouldNotMatchAndRestingWhenSellPriceIsGreaterThanBestBids() {
-        engine.publishOrder(1, 100, 0, ticks(199.98), 100, 0, 0);  // BUY 100 @ 199.98
-        engine.publishOrder(2, 200, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
+        engine.publishOrder(1, 100, 0, ticks(199.98), 100, Side.BUY, OrderAction.NEW);  // BUY 100 @ 199.98
+        engine.publishOrder(2, 200, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 200.02
         sleep(50);
         assertThat(trades).isEmpty();
         var book = engine.getBook(0);
@@ -108,8 +108,8 @@ class MatchingEngineTest {
 
     @Test
     void shouldMatchAndTradeWhenSellPriceIsSmallerThanOrEqualToBestBids() {
-        engine.publishOrder(1, 100, 0, ticks(201.02), 100, 0, 0);  // BUY 100 @ 199.98
-        engine.publishOrder(2, 200, 0, ticks(200.02), 100, 1, 0);  // SELL 100 @ 200.02
+        engine.publishOrder(1, 100, 0, ticks(201.02), 100, Side.BUY, OrderAction.NEW);  // BUY 100 @ 199.98
+        engine.publishOrder(2, 200, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 200.02
         sleep(50);
         var trade = trades.peek();
         assertThat(trade).isNotNull();
@@ -124,8 +124,8 @@ class MatchingEngineTest {
 
     @Test
     void shouldTradeAndAddSellOrderWhenPartialExecuted() {
-        engine.publishOrder(1, 100, 0, ticks(201.02), 100, 0, 0);  // BUY 100 @ 199.98
-        engine.publishOrder(2, 200, 0, ticks(200.02), 150, 1, 0);  // SELL 100 @ 200.02
+        engine.publishOrder(1, 100, 0, ticks(201.02), 100, Side.BUY, OrderAction.NEW);  // BUY 100 @ 199.98
+        engine.publishOrder(2, 200, 0, ticks(200.02), 150, Side.SELL, OrderAction.NEW);  // SELL 100 @ 200.02
         sleep(50);
         var trade = trades.peek();
         assertThat(trade).isNotNull();
@@ -141,8 +141,8 @@ class MatchingEngineTest {
 
     @Test
     void shouldCancelSelfTrade() {
-        engine.publishOrder(2, 100, 0, ticks(199.98), 100, 1, 0);  // SELL 100 @ 199.98
-        engine.publishOrder(1, 100, 0, ticks(200.02), 100, 0, 0);  // BUY 100 @ 200.02
+        engine.publishOrder(2, 100, 0, ticks(199.98), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 199.98
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.BUY, OrderAction.NEW);  // BUY 100 @ 200.02
         sleep(50);
         assertThat(trades).isEmpty();
         var book = engine.getBook(0);
@@ -158,8 +158,8 @@ class MatchingEngineTest {
 
     @Test
     void routesTradeLogsToTheInjectedLogger() {
-        engine.publishOrder(1, 100, 0, ticks(200.02), 100, 1, 0);  // rests
-        engine.publishOrder(2, 200, 0, ticks(201.02), 100, 0, 0);  // fills order 1
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);  // rests
+        engine.publishOrder(2, 200, 0, ticks(201.02), 100, Side.BUY, OrderAction.NEW);  // fills order 1
         sleep(50);
 
         assertThat(logger.calls)
@@ -215,9 +215,9 @@ class MatchingEngineTest {
 
     @Test
     void shouldPartialExecuteAndCancelSelfTrade() {
-        engine.publishOrder(1, 101, 0, ticks(199.92), 100, 1, 0);  // SELL 100 @ 199.92
-        engine.publishOrder(2, 100, 0, ticks(199.98), 100, 1, 0);  // SELL 100 @ 199.98
-        engine.publishOrder(3, 100, 0, ticks(200.02), 200, 0, 0);  // BUY 100 @ 200.02
+        engine.publishOrder(1, 101, 0, ticks(199.92), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 199.92
+        engine.publishOrder(2, 100, 0, ticks(199.98), 100, Side.SELL, OrderAction.NEW);  // SELL 100 @ 199.98
+        engine.publishOrder(3, 100, 0, ticks(200.02), 200, Side.BUY, OrderAction.NEW);  // BUY 100 @ 200.02
         sleep(50);
         var trade = trades.peek();
         assertThat(trade).isNotNull();
