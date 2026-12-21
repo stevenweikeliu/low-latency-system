@@ -6,26 +6,19 @@ package com.vampireteeth.trading;
  */
 final class OrderMatcher {
 
+    private final OrderCanceller canceller = new OrderCanceller();
+
     void match(OrderBook book, OrderEvent event) {
         switch (event.action()) {
             case OrderAction.NEW:
                 handleNew(book, event);
                 break;
             case OrderAction.CANCEL:
-                handleCancel(book, event);
+                canceller.cancel(book, event);
                 break;
             case OrderAction.MODIFY:
                 handleModify(book, event);
                 break;
-        }
-    }
-
-    private void handleCancel(OrderBook book, OrderEvent event) {
-        if (book.cancelOrder(event.orderId())) {
-            event.setCancelled();
-            event.incResultCount();
-        } else {
-            reject(event, OrderEvent.RejectionReason.ORDER_NOT_FOUND);
         }
     }
 

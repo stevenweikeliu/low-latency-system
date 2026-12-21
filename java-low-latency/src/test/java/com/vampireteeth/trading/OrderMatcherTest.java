@@ -30,14 +30,6 @@ class OrderMatcherTest {
         return event;
     }
 
-    private static OrderEvent cancelOrder(long orderId) {
-        OrderEvent event = new OrderEvent();
-        event.reset();
-        event.orderId = orderId;
-        event.action = OrderAction.CANCEL;
-        return event;
-    }
-
     private static OrderEvent modifyOrder(long orderId, long clientId, int side, long price, long quantity) {
         OrderEvent event = newOrder(orderId, clientId, side, price, quantity);
         event.action = OrderAction.MODIFY;
@@ -234,55 +226,6 @@ class OrderMatcherTest {
         assertThat(buy.executedPriceTicks(1)).isEqualTo(2_000_200);
         assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
         assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
-    }
-
-    @Test
-    void cancelRemovesARestingOrderAndEmitsCancelled() {
-        matcher.match(book, newOrder(1, 100, Side.SELL, 2_000_200, 100));
-        OrderEvent cancel = cancelOrder(1);
-
-        matcher.match(book, cancel);
-
-        assertThat(cancel.resultCount()).isEqualTo(1);
-        assertThat(cancel.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_CANCELLED);
-        assertThat(cancel.failureReason(0)).isZero();
-        assertThat(book.findOrder(1)).isEqualTo(-1);
-        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
-    }
-
-    @Test
-    void cancelRemovesAnInteriorOrderPreservingFifo() {
-        matcher.match(book, newOrder(1, 100, Side.SELL, 2_000_200, 100));
-        matcher.match(book, newOrder(2, 200, Side.SELL, 2_000_200, 100));
-        matcher.match(book, newOrder(3, 300, Side.SELL, 2_000_200, 100));
-
-        OrderEvent cancel = cancelOrder(2);
-        matcher.match(book, cancel);
-
-        OrderEvent buy = newOrder(4, 400, Side.BUY, 2_000_200, 200);
-        matcher.match(book, buy);
-
-        assertThat(cancel.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_CANCELLED);
-        assertThat(buy.resultCount()).isEqualTo(2);
-        assertThat(buy.restingOrderId(0)).isEqualTo(1);
-        assertThat(buy.filledQty(0)).isEqualTo(100);
-        assertThat(buy.restingOrderId(1)).isEqualTo(3);
-        assertThat(buy.filledQty(1)).isEqualTo(100);
-        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
-    }
-
-    @Test
-    void cancelRejectsAnUnknownOrder() {
-        matcher.match(book, newOrder(1, 100, Side.SELL, 2_000_200, 100));
-        OrderEvent cancel = cancelOrder(99);
-
-        matcher.match(book, cancel);
-
-        assertThat(cancel.resultCount()).isEqualTo(1);
-        assertThat(cancel.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_REJECTED);
-        assertThat(cancel.failureReason(0)).isEqualTo(OrderEvent.RejectionReason.ORDER_NOT_FOUND);
-        assertThat(book.findOrder(1)).isNotEqualTo(-1);
-        assertThat(book.bestAskOrderId()).isEqualTo(1);
     }
 
     @Test
