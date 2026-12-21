@@ -184,7 +184,7 @@ class MatchingEngineTest {
 
         @Override
         public boolean logOrderCancelled(long seq, long orderId, long reasonCode) {
-            calls.add("logOrderCancelled");
+            calls.add("logOrderCancelled seq=" + seq + " orderId=" + orderId + " reason=" + reasonCode);
             return true;
         }
 
@@ -196,7 +196,8 @@ class MatchingEngineTest {
 
         @Override
         public boolean logOrderModified(long seq, long orderId, long price, long quantity) {
-            calls.add("logOrderModified seq=" + seq + " orderId=" + orderId);
+            calls.add("logOrderModified seq=" + seq + " orderId=" + orderId
+                    + " price=" + price + " quantity=" + quantity);
             return true;
         }
 
@@ -235,5 +236,135 @@ class MatchingEngineTest {
         var book = engine.getBook(0);
         assertThat(book.bestAsk()).isEqualTo(ticks(199.98));
         assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+    }
+
+    @Test
+    void cancelsHeadMiddleAndTailRestingOrders() {
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        engine.publishOrder(2, 200, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        engine.publishOrder(3, 300, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        sleep(50);
+
+        // Remove the middle order; FIFO among the remaining orders must survive.
+        engine.publishOrder(2, 200, 0, ticks(200.02), 100, Side.SELL, OrderAction.CANCEL);
+        sleep(50);
+        var book = engine.getBook(0);
+        assertThat(book.findOrder(2)).isEqualTo(-1);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+
+        engine.publishOrder(4, 400, 0, ticks(200.02), 200, Side.BUY, OrderAction.NEW);
+        sleep(50);
+        List<String> executions = callsStartingWith("logExecution ");
+        assertThat(executions).hasSize(2);
+        assertThat(executions.get(0)).contains("orderId=1");
+        assertThat(executions.get(1)).contains("orderId=3");
+        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+
+        // Tail then head removal.
+        engine.publishOrder(5, 500, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        engine.publishOrder(6, 600, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        sleep(50);
+        engine.publishOrder(6, 600, 0, ticks(200.02), 100, Side.SELL, OrderAction.CANCEL);
+        sleep(50);
+        assertThat(book.bestAskOrderId()).isEqualTo(5);
+        assertThat(book.findOrder(6)).isEqualTo(-1);
+
+        engine.publishOrder(5, 500, 0, ticks(200.02), 100, Side.SELL, OrderAction.CANCEL);
+        sleep(50);
+        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+        assertThat(book.findOrder(5)).isEqualTo(-1);
+
+        List<String> cancellations = callsStartingWith("logOrderCancelled ");
+        assertThat(cancellations).hasSize(3);
+        assertThat(cancellations).allSatisfy(call -> assertThat(call).contains("reason=0"));
+    }
+
+    @Test
+    void modifiesQuantityInPlaceAndMovesIncreasesToTail() {
+        engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        engine.publishOrder(2, 200, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        sleep(50);
+
+        // Decrease keeps priority at head.
+        engine.publishOrder(1, 100, 0, ticks(200.02), 40, Side.SELL, OrderAction.MODIFY);
+        sleep(50);
+        var book = engine.getBook(0);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+        assertThat(book.bestAskOrderQuantity()).isEqualTo(40);
+        List<String> modified = callsStartingWith("logOrderModified ");
+        assertThat(modified).hasSize(1);
+        assertThat(modified.get(0))
+                .contains("orderId=1")
+                .contains("price=" + ticks(200.02))
+                .contains("quantity=40");
+
+        engine.publishOrder(3, 300, 0, ticks(200.02), 140, Side.BUY, OrderAction.NEW);
+        sleep(50);
+        List<String> executions = callsStartingWith("logExecution ");
+        assertThat(executions).hasSize(2);
+        assertThat(executions.get(0)).contains("orderId=1");
+        assertThat(executions.get(1)).contains("orderId=2");
+        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+
+        // Increase gives up priority and moves to the tail without matching.
+        engine.publishOrder(10, 1000, 0, ticks(201.00), 100, Side.SELL, OrderAction.NEW);
+        engine.publishOrder(11, 1100, 0, ticks(201.00), 100, Side.SELL, OrderAction.NEW);
+        sleep(50);
+        engine.publishOrder(10, 1000, 0, ticks(201.00), 150, Side.SELL, OrderAction.MODIFY);
+        sleep(50);
+        assertThat(book.bestAskOrderId()).isEqualTo(11);
+        assertThat(book.bestAskPriceTicks()).isEqualTo(ticks(201.00));
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(2);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(250);
+        assertThat(book.orderQuantity(book.findOrder(10))).isEqualTo(150);
+        assertThat(book.orderQuantity(book.findOrder(11))).isEqualTo(100);
+        assertThat(callsStartingWith("logOrderCancelled "))
+                .anyMatch(call -> call.contains("orderId=10") && call.contains("reason=0"));
+
+        engine.publishOrder(12, 1200, 0, ticks(201.00), 250, Side.BUY, OrderAction.NEW);
+        sleep(50);
+        List<String> allExecutions = callsStartingWith("logExecution ");
+        assertThat(allExecutions).hasSize(4);
+        assertThat(allExecutions.get(2)).contains("orderId=11");
+        assertThat(allExecutions.get(3)).contains("orderId=10");
+        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+    }
+
+    @Test
+    void modifyPriceChangeTradesRestingOrdersAndRestsResidual() {
+        engine.publishOrder(10, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+        engine.publishOrder(20, 200, 0, ticks(199.98), 40, Side.BUY, OrderAction.NEW);
+        sleep(50);
+
+        engine.publishOrder(10, 100, 0, ticks(199.98), 100, Side.SELL, OrderAction.MODIFY);
+        sleep(50);
+
+        var book = engine.getBook(0);
+        assertThat(book.findOrder(20)).isEqualTo(-1);
+        assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+        assertThat(book.bestAsk()).isEqualTo(ticks(199.98));
+        assertThat(book.bestAskOrderId()).isEqualTo(10);
+        assertThat(book.bestAskOrderQuantity()).isEqualTo(60);
+        List<String> executions = callsStartingWith("logExecution ");
+        assertThat(executions).hasSize(1);
+        assertThat(executions.get(0)).contains("orderId=20");
+        assertThat(callsStartingWith("logOrderCancelled "))
+                .anyMatch(call -> call.contains("orderId=10") && call.contains("reason=0"));
+    }
+
+    @Test
+    void rejectedCancelAndModifyWriteNoJournalRecord() {
+        engine.publishOrder(99, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.CANCEL);
+        engine.publishOrder(98, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.MODIFY);
+        sleep(50);
+
+        assertThat(logger.calls).isEmpty();
+        var book = engine.getBook(0);
+        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+        assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+    }
+
+    private List<String> callsStartingWith(String prefix) {
+        return logger.calls.stream().filter(call -> call.startsWith(prefix)).toList();
     }
 }

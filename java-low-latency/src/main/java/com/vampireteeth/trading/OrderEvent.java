@@ -237,6 +237,7 @@ public class OrderEvent {
 
     public void setCancelled() {
         if (resultCount >= MAX_RESULT_COUNT) return;
+        putByte(resultCount, OFF_FAIL_REASON, (byte) 0);
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_CANCELLED);
     }
 
