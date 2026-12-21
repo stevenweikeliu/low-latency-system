@@ -28,7 +28,7 @@ public class MatchingEngine {
     private static final class OrderMatchingHandler implements EventHandler<OrderEvent> {
 
         private final OrderBooks books;
-        private final OrderMatcher matcher = new OrderMatcher();
+        private final OrderEventProcessor processor = new OrderEventProcessor();
 
         private OrderMatchingHandler(OrderBooks books) {
             this.books = books;
@@ -40,7 +40,7 @@ public class MatchingEngine {
             if (book == null) {
                 throw ORDER_BOOK_NOT_FOUND;
             }
-            matcher.match(book, event);
+            processor.process(book, event);
         }
     }
 
