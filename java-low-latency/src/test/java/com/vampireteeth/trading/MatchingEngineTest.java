@@ -195,6 +195,12 @@ class MatchingEngineTest {
         }
 
         @Override
+        public boolean logOrderModified(long seq, long orderId, long price, long quantity) {
+            calls.add("logOrderModified seq=" + seq + " orderId=" + orderId);
+            return true;
+        }
+
+        @Override
         public int drainLogs() {
             return 0;
         }

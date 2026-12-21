@@ -94,11 +94,25 @@ class JournalReplayerTest {
     }
 
     @Test
+    void replaysOrderModifiedRecord() throws Exception {
+        Path journal = writeJournal("modified.bin",
+                modified(51L, 9_001L, 2_000_200L, 60L));
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replay(journal);
+
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_MODIFIED,51,9001,2000200,60,,,\n");
+    }
+
+    @Test
     void replaysMultipleRecordsInFileOrder() throws Exception {
         Path journal = writeJournal("mixed.bin",
                 exec(11L, 1_001L, 2_000_200L, 75L),
                 cancel(31L, 7_001L, 3L),
                 newOrder(41L, 8_001L, 1_999_800L, 120L),
+                modified(51L, 9_001L, 2_000_200L, 60L),
                 selfTrade(21L, 5_001L, 5_002L, 900L));
 
         var out = new StringBuilder();
@@ -109,6 +123,7 @@ class JournalReplayerTest {
                         + "ORDER_EXECUTED,11,1001,2000200,75,,,\n"
                         + "ORDER_CANCELLED,31,7001,,,,,3\n"
                         + "ORDER_NEW,41,8001,1999800,120,,,\n"
+                        + "ORDER_MODIFIED,51,9001,2000200,60,,,\n"
                         + "SELF_TRADE_REJECT,21,5001,,,5002,900,\n");
     }
 
@@ -172,6 +187,7 @@ class JournalReplayerTest {
             logger.logSelfTradeRejected(8L, 5_001L, 5_002L, 900L);
             logger.logOrderCancelled(9L, 7_001L, 3L);
             logger.logOrderNew(10L, 8_001L, 1_999_800L, 120L);
+            logger.logOrderModified(11L, 9_001L, 2_000_200L, 60L);
             logger.drainLogs();
         } finally {
             logger.shutDown();
@@ -185,7 +201,8 @@ class JournalReplayerTest {
                         + "ORDER_EXECUTED,7,1001,2000200,75,,,\n"
                         + "SELF_TRADE_REJECT,8,5001,,,5002,900,\n"
                         + "ORDER_CANCELLED,9,7001,,,,,3\n"
-                        + "ORDER_NEW,10,8001,1999800,120,,,\n");
+                        + "ORDER_NEW,10,8001,1999800,120,,,\n"
+                        + "ORDER_MODIFIED,11,9001,2000200,60,,,\n");
     }
 
     @Test
@@ -839,6 +856,11 @@ class JournalReplayerTest {
 
     private static Entry newOrder(long seq, long orderId, long priceTicks, long quantity) {
         return new Entry(MessageLayout.MSG_TYPE_ORDER_NEW,
+                new long[]{seq, orderId, priceTicks, quantity});
+    }
+
+    private static Entry modified(long seq, long orderId, long priceTicks, long quantity) {
+        return new Entry(MessageLayout.MSG_TYPE_ORDER_MODIFIED,
                 new long[]{seq, orderId, priceTicks, quantity});
     }
 

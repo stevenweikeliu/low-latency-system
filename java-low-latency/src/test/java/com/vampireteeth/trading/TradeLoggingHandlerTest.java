@@ -38,7 +38,7 @@ class TradeLoggingHandlerTest {
     }
 
     @Test
-    void logsPartialExecutionAndTheResidualNewOrder() throws Exception {
+    void logsPartialExecutionWithoutSpuriousResidualNewOrder() throws Exception {
         OrderEvent event = event();
         event.setExecutionResult(2_000_200L, 40L, 1001L, 3001L);
         event.incResultCount();
@@ -46,8 +46,30 @@ class TradeLoggingHandlerTest {
         handler.onEvent(event, 7L, true);
 
         assertThat(calls).containsExactly(
-                "execution seq=7 orderId=1001 price=2000200 qty=40",
-                "new seq=7 orderId=2001 price=2010200 qty=60");
+                "execution seq=7 orderId=1001 price=2000200 qty=40");
+    }
+
+    @Test
+    void logsModifiedResultWithPriceAndRemainingQuantity() throws Exception {
+        OrderEvent event = event();
+        event.setModifiedResult(60L);
+        event.incResultCount();
+
+        handler.onEvent(event, 7L, true);
+
+        assertThat(calls).containsExactly(
+                "modified seq=7 orderId=2001 price=2010200 qty=60");
+    }
+
+    @Test
+    void rejectedResultWritesNoJournalRecord() throws Exception {
+        OrderEvent event = event();
+        event.setRejectedResult(OrderEvent.RejectionReason.ORDER_NOT_FOUND);
+        event.incResultCount();
+
+        handler.onEvent(event, 7L, true);
+
+        assertThat(calls).isEmpty();
     }
 
     @Test
@@ -99,6 +121,7 @@ class TradeLoggingHandlerTest {
     @Test
     void logsEveryResultSlotInOrder() throws Exception {
         OrderEvent event = event();
+        event.quantity = 200L;
         event.setExecutionResult(2_000_000L, 100L, 1001L, 3001L);
         event.incResultCount();
         event.setExecutionResult(2_000_100L, 100L, 1002L, 3002L);
@@ -140,6 +163,12 @@ class TradeLoggingHandlerTest {
         @Override
         public boolean logOrderNew(long seq, long orderId, long price, long quantity) {
             calls.add("new seq=" + seq + " orderId=" + orderId + " price=" + price + " qty=" + quantity);
+            return true;
+        }
+
+        @Override
+        public boolean logOrderModified(long seq, long orderId, long price, long quantity) {
+            calls.add("modified seq=" + seq + " orderId=" + orderId + " price=" + price + " qty=" + quantity);
             return true;
         }
 

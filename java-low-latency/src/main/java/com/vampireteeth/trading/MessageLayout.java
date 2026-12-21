@@ -10,6 +10,7 @@ public class MessageLayout {
     public static final int MSG_TYPE_SELF_TRADE_REJECT  = 2;
     public static final int MSG_TYPE_ORDER_CANCELLED    = 3;
     public static final int MSG_TYPE_ORDER_NEW    = 4;
+    public static final int MSG_TYPE_ORDER_MODIFIED = 5;
 
     // Type 1: Order Executed (32 bytes)
     public static final int EXEC_OFFSET_TIMESTAMP = 0;   // long (8 bytes)
@@ -35,4 +36,10 @@ public class MessageLayout {
     public static final int NEW_OFFSET_PRICE     = 16;  // long (8 bytes)
     public static final int NEW_OFFSET_QUANTITY  = 24;  // long  (8 bytes)
     public static final int NEW_MSG_LEN          = 32;
+    // Type 5: Order Modified (32 bytes)
+    public static final int MODIFIED_OFFSET_TIMESTAMP = 0; // long (8 bytes)
+    public static final int MODIFIED_OFFSET_ORDER_ID = 8;  // long (8 bytes)
+    public static final int MODIFIED_OFFSET_PRICE     = 16; // long (8 bytes)
+    public static final int MODIFIED_OFFSET_QUANTITY  = 24; // long (8 bytes)
+    public static final int MODIFIED_MSG_LEN          = 32;
 }

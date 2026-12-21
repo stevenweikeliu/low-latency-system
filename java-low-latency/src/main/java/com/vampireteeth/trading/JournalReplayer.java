@@ -166,6 +166,7 @@ public final class JournalReplayer {
                     case MessageLayout.MSG_TYPE_SELF_TRADE_REJECT -> MessageLayout.STR_MSG_LEN;
                     case MessageLayout.MSG_TYPE_ORDER_CANCELLED -> MessageLayout.CANCEL_MSG_LEN;
                     case MessageLayout.MSG_TYPE_ORDER_NEW -> MessageLayout.NEW_MSG_LEN;
+                    case MessageLayout.MSG_TYPE_ORDER_MODIFIED -> MessageLayout.MODIFIED_MSG_LEN;
                     default -> throw new IOException(
                             "Unknown message type " + type + " at offset " + offset);
                 };
@@ -205,6 +206,12 @@ public final class JournalReplayer {
                             num(getLong(segment, payload + MessageLayout.NEW_OFFSET_ORDER_ID)),
                             num(getLong(segment, payload + MessageLayout.NEW_OFFSET_PRICE)),
                             num(getLong(segment, payload + MessageLayout.NEW_OFFSET_QUANTITY)),
+                            EMPTY, EMPTY, EMPTY);
+                    case MessageLayout.MSG_TYPE_ORDER_MODIFIED -> row("ORDER_MODIFIED",
+                            num(getLong(segment, payload + MessageLayout.MODIFIED_OFFSET_TIMESTAMP)),
+                            num(getLong(segment, payload + MessageLayout.MODIFIED_OFFSET_ORDER_ID)),
+                            num(getLong(segment, payload + MessageLayout.MODIFIED_OFFSET_PRICE)),
+                            num(getLong(segment, payload + MessageLayout.MODIFIED_OFFSET_QUANTITY)),
                             EMPTY, EMPTY, EMPTY);
                     default -> throw new IOException(
                             "Unknown message type " + type + " at offset " + offset);

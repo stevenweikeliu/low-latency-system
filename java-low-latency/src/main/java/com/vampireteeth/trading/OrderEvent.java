@@ -13,6 +13,14 @@ public class OrderEvent {
         static final int RESULT_NEW_ORDER = 2; // new order with no crossing
         static final int RESULT_PRICE_REJECTED = 3; // price tick is not in the range
         static final int RESULT_CANCELLED = 4;
+        static final int RESULT_MODIFIED = 5;
+        static final int RESULT_REJECTED = 6;
+    }
+
+    static class RejectionReason {
+        static final byte ORDER_NOT_FOUND = 1;
+        static final byte INVALID_QUANTITY = 2;
+        static final byte PRICE_OUT_OF_RANGE = 3;
     }
 
     long orderId;
@@ -26,6 +34,7 @@ public class OrderEvent {
 
     private static final int MAX_RESULT_COUNT = 16;
     private int resultCount = 0;
+    private boolean remainingInitialized;
 
     // matching result data - parallel arrays, slower than single byte array with offsets
     // private int[] resultType = new int[MAX_RESULT_COUNT];
@@ -94,6 +103,7 @@ public class OrderEvent {
 
         resultCount = 0;
         remainingQty = 0;
+        remainingInitialized = false;
     }
 
     // Getters
@@ -182,26 +192,40 @@ public class OrderEvent {
 
     // State update functions: called in hot-path
     public void setSelfTradeRejectedResult() {
+        if (resultCount >= MAX_RESULT_COUNT) return;
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_SELF_TRADE_CANCELED);
     }
 
     public void setPriceRejectedResult() {
+        if (resultCount >= MAX_RESULT_COUNT) return;
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_PRICE_REJECTED);
     }
 
     public void setNewOrderResult() {
+        if (resultCount >= MAX_RESULT_COUNT) return;
+        if (!remainingInitialized) {
+            remainingQty = quantity;
+            remainingInitialized = true;
+        }
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_NEW_ORDER);
     }
 
     public void setExecutionResult(long executedPriceTicks, long filledQty, long restingOrderId, long restingClientId) {
+        if (resultCount >= MAX_RESULT_COUNT) return;
         int idx = resultCount;
 
-        if (filledQty > quantity) {
-            filledQty = quantity;
+        if (!remainingInitialized) {
+            remainingQty = quantity;
+            remainingInitialized = true;
         }
+        if (filledQty > remainingQty) {
+            filledQty = remainingQty;
+        }
+        remainingQty -= filledQty;
 
-        var isFull = filledQty == quantity;
-        var resType = isFull ? ResultType.RESULT_FULLY_EXECUTED : ResultType.RESULT_PARTIAL_EXECUTED;
+        var resType = remainingQty == 0
+                ? ResultType.RESULT_FULLY_EXECUTED
+                : ResultType.RESULT_PARTIAL_EXECUTED;
 
         putByte(idx, OFF_FAIL_REASON, (byte) 0);
         putLong(idx, OFF_RESTING_ORDER_ID, restingOrderId);
@@ -209,11 +233,24 @@ public class OrderEvent {
         putLong(idx, OFF_FILLED_QTY, filledQty);
         putLong(idx, OFF_EXEC_PRICE_TICKS, executedPriceTicks);
         putInt(idx, OFF_RES_TYPE, resType);
-        this.remainingQty = quantity - filledQty;
     }
 
     public void setCancelled() {
+        if (resultCount >= MAX_RESULT_COUNT) return;
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_CANCELLED);
+    }
+
+    public void setModifiedResult(long remainingQuantity) {
+        if (resultCount >= MAX_RESULT_COUNT) return;
+        remainingQty = remainingQuantity;
+        remainingInitialized = true;
+        putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_MODIFIED);
+    }
+
+    public void setRejectedResult(byte reason) {
+        if (resultCount >= MAX_RESULT_COUNT) return;
+        putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_REJECTED);
+        putByte(resultCount, OFF_FAIL_REASON, reason);
     }
 
     public void incResultCount() {

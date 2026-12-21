@@ -23,7 +23,6 @@ final class TradeLoggingHandler implements EventHandler<OrderEvent> {
                 }
                 case OrderEvent.ResultType.RESULT_PARTIAL_EXECUTED -> {
                     logger.logExecution(sequence, event.restingOrderId(i), event.executedPriceTicks(i), event.filledQty(i));
-                    logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
                 }
                 case OrderEvent.ResultType.RESULT_SELF_TRADE_CANCELED ->
                         logger.logSelfTradeRejected(sequence, event.orderId(), event.restingOrderId(i), event.restingOrderClientId(i));
@@ -32,6 +31,12 @@ final class TradeLoggingHandler implements EventHandler<OrderEvent> {
                 }
                 case OrderEvent.ResultType.RESULT_NEW_ORDER -> {
                     logger.logOrderNew(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
+                }
+                case OrderEvent.ResultType.RESULT_MODIFIED -> {
+                    logger.logOrderModified(sequence, event.orderId(), event.priceTicks(), event.remainingQty());
+                }
+                case OrderEvent.ResultType.RESULT_REJECTED -> {
+                    // Rejected operations update only event state and are not journaled.
                 }
             }
         }

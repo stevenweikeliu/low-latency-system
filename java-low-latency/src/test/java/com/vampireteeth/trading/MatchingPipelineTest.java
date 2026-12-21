@@ -108,6 +108,11 @@ class MatchingPipelineTest {
         }
 
         @Override
+        public boolean logOrderModified(long seq, long orderId, long price, long quantity) {
+            return true;
+        }
+
+        @Override
         public int drainLogs() {
             return 0;
         }

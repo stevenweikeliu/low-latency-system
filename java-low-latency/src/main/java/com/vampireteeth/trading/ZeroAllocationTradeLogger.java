@@ -46,6 +46,9 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
                 case MessageLayout.MSG_TYPE_ORDER_NEW -> {
                     journaler.appendMessage(msgTypeId, ringBufferSegment, index, MessageLayout.NEW_MSG_LEN);
                 }
+                case MessageLayout.MSG_TYPE_ORDER_MODIFIED -> {
+                    journaler.appendMessage(msgTypeId, ringBufferSegment, index, MessageLayout.MODIFIED_MSG_LEN);
+                }
             }
         }
     }
@@ -167,6 +170,21 @@ public class ZeroAllocationTradeLogger implements TradeLogger {
         offHeapBuffer.putLong(index+ MessageLayout.NEW_OFFSET_ORDER_ID, orderId);
         offHeapBuffer.putLong(index+ MessageLayout.NEW_OFFSET_PRICE, price);
         offHeapBuffer.putLong(index+ MessageLayout.NEW_OFFSET_QUANTITY, quantity);
+        ringBuffer.commit(index);
+        return true;
+    }
+
+    @Override
+    public boolean logOrderModified(long seq, long orderId, long price, long quantity) {
+        int index = ringBuffer.tryClaim(MessageLayout.MSG_TYPE_ORDER_MODIFIED, MessageLayout.MODIFIED_MSG_LEN);
+        if (index < 0) {
+            droppedLogCount++;
+            return false;
+        }
+        offHeapBuffer.putLong(index + MessageLayout.MODIFIED_OFFSET_TIMESTAMP, seq);
+        offHeapBuffer.putLong(index + MessageLayout.MODIFIED_OFFSET_ORDER_ID, orderId);
+        offHeapBuffer.putLong(index + MessageLayout.MODIFIED_OFFSET_PRICE, price);
+        offHeapBuffer.putLong(index + MessageLayout.MODIFIED_OFFSET_QUANTITY, quantity);
         ringBuffer.commit(index);
         return true;
     }

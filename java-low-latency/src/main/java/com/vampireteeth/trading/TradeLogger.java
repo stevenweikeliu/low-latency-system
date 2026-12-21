@@ -9,6 +9,8 @@ public interface TradeLogger {
 
     boolean logOrderNew(long seq, long orderId, long price, long quantity);
 
+    boolean logOrderModified(long seq, long orderId, long price, long quantity);
+
     int drainLogs();
 
     long getDroppedLogCount();
