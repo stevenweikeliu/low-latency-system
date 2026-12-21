@@ -130,5 +130,40 @@ class OrderBooksTest {
         public boolean priceRangeCheck(long price, int side) {
             throw new UnsupportedOperationException();
         }
+
+        @Override
+        public long findOrder(long orderId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long orderPrice(long location) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int orderSide(long location) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public long orderQuantity(long location) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void updateOrderQuantity(long location, long newQuantity) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void moveOrderToTail(long location) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean cancelOrder(long orderId) {
+            throw new UnsupportedOperationException();
+        }
     }
 }

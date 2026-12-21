@@ -122,4 +122,210 @@ class ZeroAllocationOrderBookTest {
         assertThat(book.bestAskOrderId()).isEqualTo(1);
         assertThat(book.bestAskOrderQuantity()).isEqualTo(4);
     }
+
+    @Test
+    void findOrderReturnsMinusOneForAnUnknownOrder() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+
+        assertThat(book.findOrder(42)).isEqualTo(-1);
+    }
+
+    @Test
+    void findOrderLocatesInsertedOrdersOnBothSides() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 1_999_800, 20, 0, Side.BUY);
+
+        long sellLocation = book.findOrder(1);
+        long buyLocation = book.findOrder(2);
+
+        assertThat(sellLocation).isNotEqualTo(-1);
+        assertThat(book.orderSide(sellLocation)).isEqualTo(Side.SELL);
+        assertThat(book.orderPrice(sellLocation)).isEqualTo(2_000_000);
+        assertThat(book.orderQuantity(sellLocation)).isEqualTo(10);
+        assertThat(buyLocation).isNotEqualTo(-1);
+        assertThat(book.orderSide(buyLocation)).isEqualTo(Side.BUY);
+        assertThat(book.orderPrice(buyLocation)).isEqualTo(1_999_800);
+        assertThat(book.orderQuantity(buyLocation)).isEqualTo(20);
+    }
+
+    @Test
+    void cancelOrderRemovesHeadAndPreservesFifo() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+        book.insertNewOrder(3, 300, 2_000_000, 30, 0, Side.SELL);
+
+        assertThat(book.cancelOrder(1)).isTrue();
+
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(2);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(50);
+        assertThat(book.bestAskOrderId()).isEqualTo(2);
+    }
+
+    @Test
+    void cancelOrderRemovesMiddleAndPreservesFifo() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+        book.insertNewOrder(3, 300, 2_000_000, 30, 0, Side.SELL);
+
+        assertThat(book.cancelOrder(2)).isTrue();
+
+        assertThat(book.findOrder(2)).isEqualTo(-1);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(2);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(40);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+        book.updateBestAsk(0);
+        assertThat(book.bestAskOrderId()).isEqualTo(3);
+    }
+
+    @Test
+    void cancelOrderRemovesTailAndPreservesFifo() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+        book.insertNewOrder(3, 300, 2_000_000, 30, 0, Side.SELL);
+
+        assertThat(book.cancelOrder(3)).isTrue();
+
+        assertThat(book.findOrder(3)).isEqualTo(-1);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(2);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(30);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+        book.updateBestAsk(0);
+        assertThat(book.bestAskOrderId()).isEqualTo(2);
+    }
+
+    @Test
+    void cancellingTheOnlyAskOrderReleasesTheLevel() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+
+        assertThat(book.cancelOrder(1)).isTrue();
+
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+        assertThat(book.bestAskLevel()).isNull();
+        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+        assertThat(book.findOrder(2)).isNotEqualTo(-1);
+        assertThat(book.bestAskOrderId()).isEqualTo(2);
+    }
+
+    @Test
+    void cancellingTheOnlyBidOrderReleasesTheLevel() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 1_999_800, 10, 0, Side.BUY);
+
+        assertThat(book.cancelOrder(1)).isTrue();
+
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+        assertThat(book.bestBidLevel()).isNull();
+        assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+    }
+
+    @Test
+    void fullFillThroughUpdateBestAskRemovesTheOrderFromTheIndex() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+
+        book.updateBestAsk(0);
+
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+    }
+
+    @Test
+    void fullFillThroughUpdateBestBidRemovesTheOrderFromTheIndex() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 1_999_800, 10, 0, Side.BUY);
+
+        book.updateBestBid(0);
+
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+    }
+
+    @Test
+    void partialFillKeepsTheIndexLocationAndUpdatesQuantity() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        long location = book.findOrder(1);
+
+        book.updateBestAsk(4);
+
+        assertThat(book.findOrder(1)).isEqualTo(location);
+        assertThat(book.orderQuantity(location)).isEqualTo(4);
+    }
+
+    @Test
+    void updateOrderQuantityChangesQuantityWithoutChangingLocation() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+        book.insertNewOrder(3, 300, 2_000_000, 30, 0, Side.SELL);
+        long location = book.findOrder(2);
+
+        book.updateOrderQuantity(location, 5);
+
+        assertThat(book.findOrder(2)).isEqualTo(location);
+        assertThat(book.orderQuantity(location)).isEqualTo(5);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(45);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+    }
+
+    @Test
+    void moveOrderToTailPreservesLocationAndChangesFifoOrder() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+        book.insertNewOrder(3, 300, 2_000_000, 30, 0, Side.SELL);
+        long location = book.findOrder(2);
+
+        book.moveOrderToTail(location);
+
+        assertThat(book.findOrder(2)).isEqualTo(location);
+        assertThat(book.orderQuantity(location)).isEqualTo(20);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+        book.updateBestAsk(0);
+        assertThat(book.bestAskOrderId()).isEqualTo(3);
+    }
+
+    @Test
+    void cancellingAnUnknownOrderLeavesTheBookUnchanged() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        long location = book.findOrder(1);
+
+        assertThat(book.cancelOrder(999)).isFalse();
+
+        assertThat(book.findOrder(1)).isEqualTo(location);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(1);
+    }
+
+    @Test
+    void cancelThenInsertReusesSlotAndIndexesTheNewOrder() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+
+        assertThat(book.cancelOrder(1)).isTrue();
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+        assertThat(book.findOrder(2)).isNotEqualTo(-1);
+        assertThat(book.orderQuantity(book.findOrder(2))).isEqualTo(20);
+    }
+
+    @Test
+    void duplicateActiveOrderIdDoesNotOverwriteTheIndexEntry() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        long firstLocation = book.findOrder(1);
+
+        book.insertNewOrder(1, 200, 2_000_100, 20, 0, Side.SELL);
+
+        assertThat(book.findOrder(1)).isEqualTo(firstLocation);
+        assertThat(book.orderPrice(firstLocation)).isEqualTo(2_000_000);
+        assertThat(book.orderQuantity(firstLocation)).isEqualTo(10);
+    }
 }

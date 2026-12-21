@@ -50,4 +50,47 @@ public interface OrderBook {
     void updateBestBid(long quantity);
 
     boolean priceRangeCheck(long price, int side);
+
+    /**
+     * Looks up a resting order by its unique id within this symbol book.
+     *
+     * @return an opaque, non-negative packed location to pass to the order accessors/modifiers
+     *         below, or {@code -1} when no active order with this id is indexed
+     */
+    long findOrder(long orderId);
+
+    /**
+     * Returns the limit price (ticks) of the resting order at {@code location}.
+     */
+    long orderPrice(long location);
+
+    /**
+     * Returns the side ({@link Side#BUY} or {@link Side#SELL}) of the resting order at
+     * {@code location}.
+     */
+    int orderSide(long location);
+
+    /**
+     * Returns the remaining quantity of the resting order at {@code location}.
+     */
+    long orderQuantity(long location);
+
+    /**
+     * Updates the stored remaining quantity of the resting order at {@code location}, keeping
+     * its time priority and index entry unchanged.
+     */
+    void updateOrderQuantity(long location, long newQuantity);
+
+    /**
+     * Relinks the resting order at {@code location} to the tail of its price level without
+     * changing its location, quantity, or index entry.
+     */
+    void moveOrderToTail(long location);
+
+    /**
+     * Removes a resting order from its price level and from the order index in O(1).
+     *
+     * @return {@code true} when the order was present and removed, {@code false} when unknown
+     */
+    boolean cancelOrder(long orderId);
 }
