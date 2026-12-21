@@ -93,4 +93,14 @@ public interface OrderBook {
      * @return {@code true} when the order was present and removed, {@code false} when unknown
      */
     boolean cancelOrder(long orderId);
+
+    /**
+     * Removes a resting order using a location previously returned by {@link #findOrder(long)}.
+     * The removal is applied only when the index still maps {@code orderId} to {@code location},
+     * so a stale location cannot remove a newer order that reused the slot.
+     *
+     * @return {@code true} when the order was present at that location and removed,
+     *         {@code false} otherwise
+     */
+    boolean cancelOrderAt(long orderId, long location);
 }

@@ -22,6 +22,10 @@ public class PriceLevel {
         orders.reset();
     }
 
+    void setPriceTicks(long priceTicks) {
+        this.priceTicks = priceTicks;
+    }
+
     /**
      * Appends a new limit order to the tail of the price level (FIFO).
      */

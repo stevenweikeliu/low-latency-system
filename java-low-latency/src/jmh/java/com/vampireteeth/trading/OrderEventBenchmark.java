@@ -187,7 +187,7 @@ public class OrderEventBenchmark {
 
     @Benchmark
     public void setSelfTradeRejectedResult(WritableEvent s) {
-        s.event.setSelfTradeRejectedResult();
+        s.event.setSelfTradeRejectedResult(RESTING_ORDER_ID, RESTING_CLIENT_ID);
     }
 
     // ─── Lifecycle ────────────────────────────────────────────────────────

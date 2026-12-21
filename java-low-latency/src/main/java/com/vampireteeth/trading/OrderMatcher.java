@@ -34,15 +34,16 @@ final class OrderMatcher {
 
     private void handleBuy(OrderBook book, long remaining, long price, long clientId, long orderId, OrderEvent event) {
         PriceLevel bestAsk = book.bestAskLevel();
+        long bestAskPriceTicks = bestAsk == null ? 0L : bestAsk.getPriceTicks();
         boolean selfTradeCancelled = false;
 
-        while (remaining > 0 && bestAsk != null && bestAsk.getPriceTicks() <= price) {
+        while (remaining > 0 && bestAsk != null && bestAskPriceTicks <= price) {
             long bestAskClientId = bestAsk.peekHeadClientId();
             if (bestAskClientId < 0) break;
 
             // Self-trade check
             if (bestAskClientId == clientId) {
-                event.setSelfTradeRejectedResult();
+                event.setSelfTradeRejectedResult(bestAsk.peekHeadOrderId(), bestAskClientId);
                 event.incResultCount();
                 selfTradeCancelled = true;
                 break;
@@ -50,7 +51,6 @@ final class OrderMatcher {
 
             long bestAskQuantity = bestAsk.peekHeadQuantity();
             long bestAskOrderId = bestAsk.peekHeadOrderId();
-            long bestAskPriceTicks = bestAsk.getPriceTicks();
             long fillQty = Math.min(remaining, bestAskQuantity);
             remaining -= fillQty;
             var balanceQty = bestAskQuantity - fillQty;
@@ -59,6 +59,9 @@ final class OrderMatcher {
             event.incResultCount();
             if (balanceQty == 0) {
                 bestAsk = book.bestAskLevel();
+                if (bestAsk != null) {
+                    bestAskPriceTicks = bestAsk.getPriceTicks();
+                }
             }
         }
         // Residual rests on the bid side
@@ -75,14 +78,15 @@ final class OrderMatcher {
 
     private void handleSell(OrderBook book, long remaining, long price, long clientId, long orderId, OrderEvent event) {
         PriceLevel bestBid = book.bestBidLevel();
+        long bestBidPriceTicks = bestBid == null ? 0L : bestBid.getPriceTicks();
         boolean selfTradeCancelled = false;
 
-        while (remaining > 0 && bestBid != null && bestBid.getPriceTicks() >= price) {
+        while (remaining > 0 && bestBid != null && bestBidPriceTicks >= price) {
             long bestBidClientId = bestBid.peekHeadClientId();
             if (bestBidClientId < 0) break;
 
             if (bestBidClientId == clientId) {
-                event.setSelfTradeRejectedResult();
+                event.setSelfTradeRejectedResult(bestBid.peekHeadOrderId(), bestBidClientId);
                 event.incResultCount();
                 selfTradeCancelled = true;
                 break;
@@ -90,7 +94,6 @@ final class OrderMatcher {
 
             long bestBidQuantity = bestBid.peekHeadQuantity();
             long bestBidOrderId = bestBid.peekHeadOrderId();
-            long bestBidPriceTicks = bestBid.getPriceTicks();
             long fillQty = Math.min(remaining, bestBidQuantity);
             remaining -= fillQty;
             var balanceQty = bestBidQuantity - fillQty;
@@ -99,6 +102,9 @@ final class OrderMatcher {
             event.incResultCount();
             if (balanceQty == 0) {
                 bestBid = book.bestBidLevel();
+                if (bestBid != null) {
+                    bestBidPriceTicks = bestBid.getPriceTicks();
+                }
             }
         }
         if (remaining > 0 && !selfTradeCancelled) {

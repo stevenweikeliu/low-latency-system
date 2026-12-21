@@ -75,8 +75,7 @@ class TradeLoggingHandlerTest {
     @Test
     void logsSelfTradeRejectionWithIncomingAndRestingIds() throws Exception {
         OrderEvent event = event();
-        event.setExecutionResult(2_000_200L, 100L, 1001L, 3001L);
-        event.setSelfTradeRejectedResult();
+        event.setSelfTradeRejectedResult(1001L, 3001L);
         event.incResultCount();
 
         handler.onEvent(event, 7L, true);

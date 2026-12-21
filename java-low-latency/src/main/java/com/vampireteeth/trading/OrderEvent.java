@@ -191,8 +191,11 @@ public class OrderEvent {
     }
 
     // State update functions: called in hot-path
-    public void setSelfTradeRejectedResult() {
+    public void setSelfTradeRejectedResult(long restingOrderId, long restingClientId) {
         if (resultCount >= MAX_RESULT_COUNT) return;
+        putByte(resultCount, OFF_FAIL_REASON, (byte) 0);
+        putLong(resultCount, OFF_RESTING_ORDER_ID, restingOrderId);
+        putLong(resultCount, OFF_RESTING_ORDER_CLIENT_ID, restingClientId);
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_SELF_TRADE_CANCELED);
     }
 

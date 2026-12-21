@@ -165,5 +165,10 @@ class OrderBooksTest {
         public boolean cancelOrder(long orderId) {
             throw new UnsupportedOperationException();
         }
+
+        @Override
+        public boolean cancelOrderAt(long orderId, long location) {
+            throw new UnsupportedOperationException();
+        }
     }
 }

@@ -146,6 +146,8 @@ class OrderMatcherTest {
 
         assertThat(buy.resultCount()).isEqualTo(1);
         assertThat(buy.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_SELF_TRADE_CANCELED);
+        assertThat(buy.restingOrderId(0)).isEqualTo(1);
+        assertThat(buy.restingOrderClientId(0)).isEqualTo(100);
         assertThat(book.bestAsk()).isEqualTo(1_999_800);
         assertThat(book.bestAskOrderId()).isEqualTo(1);
         assertThat(book.bestAskOrderQuantity()).isEqualTo(100);
@@ -166,6 +168,8 @@ class OrderMatcherTest {
         assertThat(buy.filledQty(0)).isEqualTo(100);
         assertThat(buy.restingOrderId(0)).isEqualTo(1);
         assertThat(buy.resultType(1)).isEqualTo(OrderEvent.ResultType.RESULT_SELF_TRADE_CANCELED);
+        assertThat(buy.restingOrderId(1)).isEqualTo(2);
+        assertThat(buy.restingOrderClientId(1)).isEqualTo(100);
         assertThat(book.bestAsk()).isEqualTo(1_999_800);
         assertThat(book.bestAskOrderId()).isEqualTo(2);
         assertThat(book.bestAskOrderQuantity()).isEqualTo(100);

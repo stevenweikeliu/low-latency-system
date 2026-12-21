@@ -23,8 +23,10 @@ import java.util.concurrent.ThreadLocalRandom;
 import static com.vampireteeth.trading.OrderBook.ticks;
 
 /**
- * JMH Skeleton for Low-Latency Benchmarking
- * Save in: src/jmh/java/com/example/benchmark/LowLatencyBenchmark.java
+ * End-to-end matching-engine benchmark publishing a synthetic mixed order feed: roughly
+ * 70% NEW, 15% CANCEL, and 15% MODIFY. Cancel/modify events target previously issued NEW
+ * order ids; half of the modifies keep the target's resting price/side to exercise the
+ * in-place/tail branches, and the rest exercise cancel-and-rematch.
  */
 // @BenchmarkMode({Mode.AverageTime, Mode.SampleTime})
 // @OutputTimeUnit(TimeUnit.NANOSECONDS)
@@ -35,6 +37,9 @@ import static com.vampireteeth.trading.OrderBook.ticks;
 public class MatchingEngineBenchmark {
 
     private static final int BATCH_SIZE = 1_000_000;
+    private static final int CANCEL_PERCENT = 15;
+    private static final int MODIFY_PERCENT = 15;
+    private static final int ACTIVE_ORDER_WINDOW = 64;
     private static final Path LOG_DIRECTORY = Path.of("logs");
     private static final String JOURNAL_FILE_PREFIX = "trading-event.bin";
     private static final long JOURNAL_MAX_FILE_SIZE_BYTES = 1L << 27; // 128 MB
@@ -51,6 +56,8 @@ public class MatchingEngineBenchmark {
     private int[] quantities = new int[BATCH_SIZE];
     private double[] prices = new double[BATCH_SIZE];
     private long[] priceTicks = new long[BATCH_SIZE];
+    private int[] actions = new int[BATCH_SIZE];
+    private long[] orderIds = new long[BATCH_SIZE];
     private int[] priceTicksIndex = new int[BATCH_SIZE];
     private int[] symbols;
     private double[] priceMeans;
@@ -82,6 +89,10 @@ public class MatchingEngineBenchmark {
             var logger = new ZeroAllocationTradeLogger(loggingThreadFactory, journaler);
             engine = new MatchingEngine(ringBufferSize, (event, sequence, endOfBatch) -> { }, logger);
 
+        long[] openOrderIds = new long[BATCH_SIZE];
+        int openCount = 0;
+        // Pick cancel/modify targets from the most recent issued orders: old ids are usually
+        // already filled, while a recent-window mix still exercises successful cancels and modifies.
         for (int i = 0; i < BATCH_SIZE; i++) {
             int clientIdx = rand.nextInt() & (clientIds.length - 1);
             int sideIdx = rand.nextInt() & (sides.length - 1);
@@ -101,12 +112,48 @@ public class MatchingEngineBenchmark {
             prices[i] = price;
             priceTicks[i] = ticks(price);
             minTick = Math.min(minTick, priceTicks[i]);
+
+            int roll = rand.nextInt(100);
+            int action;
+            long orderId;
+            if (openCount > 0 && roll < CANCEL_PERCENT) {
+                action = OrderAction.CANCEL;
+                int openIdx = pickOpenIndex(rand, openCount);
+                orderId = openOrderIds[openIdx];
+                openOrderIds[openIdx] = openOrderIds[--openCount];
+            } else if (openCount > 0 && roll < CANCEL_PERCENT + MODIFY_PERCENT) {
+                action = OrderAction.MODIFY;
+                int openIdx = pickOpenIndex(rand, openCount);
+                orderId = openOrderIds[openIdx];
+                // Half the modifies keep the resting price/side so both the in-place/tail
+                // branches and the cancel-and-rematch branch are exercised.
+                if ((rand.nextInt() & 1) == 0) {
+                    int targetIdx = (int) orderId;
+                    sideIdxes[i] = sideIdxes[targetIdx];
+                    prices[i] = prices[targetIdx];
+                    priceTicks[i] = priceTicks[targetIdx];
+                    if (quantities[i] == quantities[targetIdx]) {
+                        quantities[i] = quantities[i] == 199 ? 198 : quantities[i] + 1;
+                    }
+                }
+            } else {
+                action = OrderAction.NEW;
+                orderId = i;
+                openOrderIds[openCount++] = orderId;
+            }
+            actions[i] = action;
+            orderIds[i] = orderId;
         }
 
         for (int i = 0; i < BATCH_SIZE; i++) {
             priceTicksIndex[i] = (int)(priceTicks[i] - minTick);
         }
         engine.start();
+    }
+
+    private static int pickOpenIndex(Random rand, int openCount) {
+        int windowStart = Math.max(0, openCount - ACTIVE_ORDER_WINDOW);
+        return windowStart + rand.nextInt(openCount - windowStart);
     }
 
     @TearDown(Level.Trial)
@@ -129,7 +176,7 @@ public class MatchingEngineBenchmark {
             int clientId = clientIds[clientIdIdxes[i]];
             int side = sides[sideIdxes[i]];
             int symbol = symbols[symbolsIdxes[i]];
-            long r = engine.publishOrder(i, clientId, symbol, priceTicks[i], quantities[i], side, OrderAction.NEW);
+            long r = engine.publishOrder(orderIds[i], clientId, symbol, priceTicks[i], quantities[i], side, actions[i]);
             bh.consume(r);
         }
     }

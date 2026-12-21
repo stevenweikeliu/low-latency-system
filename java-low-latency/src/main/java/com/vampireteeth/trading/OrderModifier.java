@@ -52,7 +52,7 @@ final class OrderModifier {
         }
 
         // Price or side changed: remove the old order and process the replacement as new.
-        if (!book.cancelOrder(orderId)) {
+        if (!book.cancelOrderAt(orderId, location)) {
             reject(event, OrderEvent.RejectionReason.ORDER_NOT_FOUND);
             return;
         }

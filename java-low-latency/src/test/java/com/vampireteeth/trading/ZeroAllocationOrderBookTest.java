@@ -291,6 +291,40 @@ class ZeroAllocationOrderBookTest {
     }
 
     @Test
+    void cancelOrderAtRemovesTheKnownOrderAndPreservesFifo() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+        book.insertNewOrder(3, 300, 2_000_000, 30, 0, Side.SELL);
+        long location = book.findOrder(2);
+
+        assertThat(book.cancelOrderAt(2, location)).isTrue();
+
+        assertThat(book.findOrder(2)).isEqualTo(-1);
+        assertThat(book.findOrder(1)).isNotEqualTo(-1);
+        assertThat(book.findOrder(3)).isNotEqualTo(-1);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(2);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(40);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+    }
+
+    @Test
+    void cancelOrderAtRejectsAStaleLocationWithoutTouchingTheReusedSlot() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        long staleLocation = book.findOrder(1);
+        assertThat(book.cancelOrderAt(1, staleLocation)).isTrue();
+        book.insertNewOrder(2, 200, 2_000_000, 20, 0, Side.SELL);
+
+        assertThat(book.cancelOrderAt(1, staleLocation)).isFalse();
+
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+        assertThat(book.findOrder(2)).isNotEqualTo(-1);
+        assertThat(book.bestAskOrderId()).isEqualTo(2);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(1);
+    }
+
+    @Test
     void cancellingAnUnknownOrderLeavesTheBookUnchanged() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
         book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);

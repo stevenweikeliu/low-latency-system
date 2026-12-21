@@ -273,6 +273,21 @@ class PriceLevelTest {
     }
 
     @Test
+    void setPriceTicksUpdatesPriceWithoutClearingOrders() {
+        var level = new PriceLevel();
+        level.reset(PRICE_TICKS);
+        level.addOrder(1, 10, 100);
+
+        level.setPriceTicks(PRICE_TICKS + 1);
+
+        assertThat(level.getPriceTicks()).isEqualTo(PRICE_TICKS + 1);
+        assertThat(level.getOrderCount()).isEqualTo(1);
+        assertThat(level.peekHeadOrderId()).isEqualTo(1);
+        assertThat(level.peekHeadQuantity()).isEqualTo(10);
+        assertThat(level.peekHeadClientId()).isEqualTo(100);
+    }
+
+    @Test
     void resetMakesAllSlotsReusableAgain() {
         var level = new PriceLevel();
         level.reset(PRICE_TICKS);
