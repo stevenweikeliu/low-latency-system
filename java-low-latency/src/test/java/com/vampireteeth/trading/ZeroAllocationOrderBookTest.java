@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import static com.vampireteeth.trading.OrderBook.ticks;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ZeroAllocationOrderBookTest {
 
@@ -353,13 +354,72 @@ class ZeroAllocationOrderBookTest {
     @Test
     void duplicateActiveOrderIdDoesNotOverwriteTheIndexEntry() {
         var book = new ZeroAllocationOrderBook(ticks(195.00));
-        book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL);
+        assertThat(book.insertNewOrder(1, 100, 2_000_000, 10, 0, Side.SELL)).isTrue();
         long firstLocation = book.findOrder(1);
 
-        book.insertNewOrder(1, 200, 2_000_100, 20, 0, Side.SELL);
+        assertThat(book.insertNewOrder(1, 200, 2_000_100, 20, 0, Side.SELL)).isFalse();
 
         assertThat(book.findOrder(1)).isEqualTo(firstLocation);
         assertThat(book.orderPrice(firstLocation)).isEqualTo(2_000_000);
         assertThat(book.orderQuantity(firstLocation)).isEqualTo(10);
+        assertThat(book.bestAsk()).isEqualTo(2_000_000);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(1);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(10);
+    }
+
+    @Test
+    void insertNewOrderReportsFailureWhenTheLevelIsFull() {
+        var book = new ZeroAllocationOrderBook(ticks(195.00));
+        for (long orderId = 1; orderId <= 512; orderId++) {
+            assertThat(book.insertNewOrder(orderId, 100, 2_000_000, 1, orderId, Side.SELL))
+                    .isTrue();
+        }
+
+        assertThat(book.insertNewOrder(513, 100, 2_000_000, 100, 513, Side.SELL)).isFalse();
+
+        assertThat(book.findOrder(513)).isEqualTo(-1);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(512);
+        assertThat(book.bestAskLevel().getTotalVolume()).isEqualTo(512);
+    }
+
+    @Test
+    void priceRangeCheckRejectsPricesThatWrapAcrossTheLongRange() {
+        long min = ticks(195.00);
+        var book = new ZeroAllocationOrderBook(min);
+
+        assertThat(book.priceRangeCheck(min, Side.BUY)).isTrue();
+        assertThat(book.priceRangeCheck(min + 262_143, Side.SELL)).isTrue();
+        assertThat(book.priceRangeCheck(min - 1, Side.BUY)).isFalse();
+        assertThat(book.priceRangeCheck(min + 262_144, Side.SELL)).isFalse();
+        assertThat(book.priceRangeCheck(min + (1L << 32), Side.BUY)).isFalse();
+        assertThat(book.priceRangeCheck(min - (1L << 32), Side.SELL)).isFalse();
+    }
+
+    @Test
+    void insertNewOrderRejectsAPriceThatWrapsAcrossTheLongRange() {
+        long min = ticks(195.00);
+        var book = new ZeroAllocationOrderBook(min);
+
+        assertThatThrownBy(() -> book.insertNewOrder(1, 100, min + (1L << 32), 10, 0, Side.SELL))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(book.bestAskLevel()).isNull();
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+    }
+
+    @Test
+    void failedSideLevelLimitDoesNotLeakAPoolIndex() {
+        long min = ticks(195.00);
+        var book = new ZeroAllocationOrderBook(min);
+        for (int i = 0; i < 4096; i++) {
+            assertThat(book.insertNewOrder(i + 1, 100, min + i, 1, i, Side.SELL)).isTrue();
+        }
+
+        assertThatThrownBy(() -> book.insertNewOrder(5_000, 100, min + 4096, 1, 0, Side.SELL))
+                .isSameAs(OrderBook.ASK_PRICE_ARRAY_FULL);
+
+        for (int i = 0; i < 4096; i++) {
+            assertThat(book.insertNewOrder(10_000 + i, 100, min + 10_000 + i, 1, i, Side.BUY))
+                    .isTrue();
+        }
     }
 }

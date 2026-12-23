@@ -36,54 +36,84 @@ Status legend: `[ ]` open, `[x]` fixed, `[-]` declined / out of scope.
 
 ### Important (Should Fix)
 
-- [ ] **2. Price-rejected result can journal a stale failure reason** —
+- [x] **2. Price-rejected result can journal a stale failure reason** —
       `OrderEvent.java:199-202`, `TradeLoggingHandler.java:30`. `setPriceRejectedResult()`
       does not set `OFF_FAIL_REASON`, yet the handler logs `failureReason(i)` for
       `RESULT_PRICE_REJECTED`. Same stale-slot issue as #1. Pre-existing.
+      **Fixed:** `setPriceRejectedResult()` now clears `OFF_FAIL_REASON`; regression test
+      reuses a slot with a prior failure reason through `OrderMatcher` and asserts zero.
 
-- [ ] **3. Duplicate `orderId` on NEW corrupts the index invariants** —
+- [x] **3. Duplicate `orderId` on NEW corrupts the index invariants** —
       `ZeroAllocationOrderBook.java:115-126,253-260,270-277`. Duplicate order is appended
       to its level, but `putIfAbsent` leaves the index pointing at the original. If the
       duplicate fills, `updateBestAsk/Bid` removes the original's index entry. Test
       `ZeroAllocationOrderBookTest:320` only asserts the index was not overwritten.
       Reject duplicate NEWs before inserting into the level.
+      **Fixed:** `OrderMatcher.matchNew` rejects duplicate active ids with
+      `RESULT_REJECTED(DUPLICATE_ORDER_ID)` before matching; `insertNewOrder` also detects
+      the duplicate with `putIfAbsent` and rolls back the tentative level insert.
 
-- [ ] **4. `priceRangeCheck` and `priceIndex` cast inconsistently, allowing wrapped
+- [x] **4. `priceRangeCheck` and `priceIndex` cast inconsistently, allowing wrapped
       prices** — `ZeroAllocationOrderBook.java:204-211` vs `312-315`. `priceRangeCheck`
       does `(int) price - minPriceTick`, `priceIndex` does `(int) (price - minPriceTick)`;
       `minPriceTick + 2^32` passes the check and wraps to index 0. Use overflow-safe long
       arithmetic in both.
+      **Fixed:** both paths share `inPriceRange(long)` using `price >= minPriceTick` plus a
+      non-negative long delta checked against `MAX_PRICE_INDEXES`; wrapped-price tests cover
+      `min ± 2^32`.
 
-- [ ] **5. Level-full insertion silently drops the order but reports
+- [x] **5. Level-full insertion silently drops the order but reports
       `RESULT_NEW_ORDER`** — `ZeroAllocationOrderBook.java:153,181`,
       `OrderMatcher.java:67-76,106-115`. `insertNewOrder` returns void;
       `addOrderSlot == -1` becomes `MISSING_LOCATION` and is swallowed, yet the matcher
       emits `RESULT_NEW_ORDER` and logs `ORDER_NEW`. Surface failure and emit rejected.
+      **Fixed:** `OrderBook.insertNewOrder` returns `boolean`; the matcher emits
+      `RESULT_REJECTED(PRICE_LEVEL_FULL)` on `false` and `RESULT_REJECTED(BOOK_FULL)` on
+      the shared book-full exceptions.
 
-- [ ] **6. Pool index leak when a side's max level count is reached** —
+- [x] **6. Pool index leak when a side's max level count is reached** —
       `ZeroAllocationOrderBook.java:135-142,163-170`. `levelPool.acquire()` runs before
       the `askLevelCount/bidLevelCount == MAX_PRICE_LEVELS` check; throwing
       `ASK_PRICE_ARRAY_FULL` / `BID_PRICE_ARRAY_FULL` leaks the acquired index. Pre-existing.
+      **Fixed:** per-side limit is checked before `acquire()`; new-level registration also
+      happens only after a slot is allocated. Test fills 4096 ask levels, triggers the
+      rejected 4097th, then allocates all 4096 bid levels to prove no index leaked.
 
-- [ ] **7. Hot-path benchmark regression from index maintenance** —
+- [x] **7. Hot-path benchmark regression from index maintenance** —
       `../.superpowers/sdd/2026-12-20-cancel-modify-order/orderbook-benchmark-{baseline,updated}.log`.
       Same reduced JMH config: `fillHeadThenRestResidual` 8.768 ± 2.296 → 19.816 ± 3.326
       ns/op (~2.3×), `updateBestAskFullFill` 16.996 ± 2.698 → 21.462 ± 4.878 ns/op (~1.26×).
       Partial fill flat. Profile `Long2LongHashMap.putIfAbsent/remove` per match.
+      **Addressed:** full fills now get the removed order id directly from
+      `updateHeadQuantity` instead of peeking the head twice before `orderIndex.remove`.
+      Reduced JMH after the change: `fillHeadThenRestResidual 18.545 ± 2.576 ns/op`,
+      `updateBestAskFullFill 28.097 ± 4.486 ns/op`, `updateBestAskPartialFill
+      13.877 ± 1.850 ns/op`. The remaining cost is the required single-probe
+      `Long2LongHashMap` remove/putIfAbsent per fill/rest (the baseline had no order index and
+      could not support cancel/modify); shrinking the initial index capacity to 256 made
+      `fillHeadThenRestResidual` much worse (53.1 ns/op) and was reverted to 4096.
 
 ### Minor (Nice to Have)
 
-- [ ] **8. Result cap silently truncates after 16 while the book keeps mutating** —
+- [x] **8. Result cap silently truncates after 16 while the book keeps mutating** —
       `OrderEvent.java:194-260`. Matching continues past the cap with dropped execution
       results and stale `remainingQty`. Test/document or stop matching at the cap.
+      **Fixed:** `OrderEvent.hasResultCapacity()` is checked before every fill and before
+      resting a residual, so matching stops before any unrecorded book mutation. Tests cover
+      the 17th resting order remaining untouched, a fully-filled 16-slot order, a residual
+      dropped at the cap, and a modify with a leading cancelled result hitting the cap.
 
-- [ ] **9. `OrderList.peekHead*` throws `ArrayIndexOutOfBoundsException` on empty
+- [x] **9. `OrderList.peekHead*` throws `ArrayIndexOutOfBoundsException` on empty
       lists** — `OrderList.java:195-205`. `slotOffset(-1)` is `-4`. Guard or document.
+      **Fixed:** all three head peeks return `-1` when empty; covered by `PriceLevelStorageTest`.
 
-- [ ] **10. Residual docs/tracking churn** — `AGENTS.md` is stale (still says
+- [x] **10. Residual docs/tracking churn** — `AGENTS.md` is stale (still says
       cancel/modify unimplemented and describes old ring `PriceLevel`);
       `../docs/superpowers/plans/2026-12-20-cancel-modify-order.md` and its spec are
       untracked while the work is committed.
+      **Fixed:** plans/specs are tracked, and `AGENTS.md` was rewritten for the current
+      processor/matcher/canceller/modifier split, `OrderList`/`PriceLevelPool`, packed order
+      locations, cancel/modify behavior, strict result writers, and result-cap semantics.
 
 ## Declined to judge
 
@@ -163,6 +193,22 @@ Status legend: `[ ]` open, `[x]` fixed, `[-]` declined / out of scope.
   before (no custom algorithm), so kept. JFR shows the `PriceLevel.addOrderSlot` wrapper
   samples disappeared; remaining path is `OrderList.add` 14.6%, `OrderList.allocateSlot`
   8.4%, `PriceLevelPool.get` 3.8%, insert paths ~5.1%, `peekHeadClientId` 2.8%.
+
+## Review remediation log (2026-12-23)
+
+- Fixed open issues #2–#9 via TDD: price-rejection slot cleanup, duplicate order-id rejection,
+  overflow-safe price range checks, level-full/book-full rejection, pool-index leak guard,
+  result-cap mutation stop, empty-list head peek sentinels, and removal of a redundant
+  full-fill head read in the indexed update path.
+- Added/store-updated regression tests in `OrderMatcherTest`, `OrderModifierTest`,
+  `ZeroAllocationOrderBookTest`, `OrderListTest`, `PriceLevelTest`, and `OrderEventTest`.
+  Full `./gradlew test` passes.
+- Rewrote `AGENTS.md` to match current code; all review items are now resolved.
+- Follow-up refactor: merged `OrderList` into `PriceLevel`; `PriceLevel` now owns the intrusive
+  list storage and O(1) operations directly, `OrderList.java` was removed, and the storage
+  tests/benchmark were renamed `PriceLevelStorageTest`/`PriceLevelStorageBenchmark`.
+- Follow-up refactor: moved `OrderMatcher`, `OrderCanceller`, and `OrderModifier` into
+  `OrderEventProcessor.java` and deleted their standalone source files.
 
 ## JFR analysis — MatchingEngineBenchmark (2026-12-21)
 

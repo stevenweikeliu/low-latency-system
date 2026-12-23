@@ -72,7 +72,7 @@ class OrderBooksTest {
         }
 
         @Override
-        public void insertNewOrder(long orderId, long clientId, long price, long remaining, long seq, int side) {
+        public boolean insertNewOrder(long orderId, long clientId, long price, long remaining, long seq, int side) {
             throw new UnsupportedOperationException();
         }
 

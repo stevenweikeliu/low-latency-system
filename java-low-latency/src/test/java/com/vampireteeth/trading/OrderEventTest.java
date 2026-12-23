@@ -59,6 +59,22 @@ class OrderEventTest {
     }
 
     @Test
+    void reportsResultCapacityUntilAllSixteenSlotsAreUsed() {
+        OrderEvent event = event(1_000L);
+        assertThat(event.hasResultCapacity()).isTrue();
+
+        for (int i = 0; i < 15; i++) {
+            event.setExecutionResult(2_000_000L + i, 10L, i, 100L);
+            event.incResultCount();
+        }
+        assertThat(event.hasResultCapacity()).isTrue();
+
+        event.setExecutionResult(2_000_015L, 10L, 15, 100L);
+        event.incResultCount();
+        assertThat(event.hasResultCapacity()).isFalse();
+    }
+
+    @Test
     void ignoresResultsBeyondTheSixteenSlotLimit() {
         OrderEvent event = event(1_000L);
         for (int i = 0; i < 16; i++) {

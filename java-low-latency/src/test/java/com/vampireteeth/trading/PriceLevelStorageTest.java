@@ -4,11 +4,13 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class OrderListTest {
+class PriceLevelStorageTest {
+
+    private static final long PRICE_TICKS = 2_000_000L;
 
     @Test
-    void emptyListHasZeroSizeAndVolume() {
-        var list = new OrderList();
+    void emptyLevelHasZeroSizeAndVolume() {
+        var list = new PriceLevel();
 
         assertThat(list.isEmpty()).isTrue();
         assertThat(list.size()).isZero();
@@ -18,11 +20,20 @@ class OrderListTest {
     }
 
     @Test
-    void addAppendsOrderAndExposesAllFields() {
-        var list = new OrderList();
+    void peekHeadReturnsMinusOneWhenEmpty() {
+        var list = new PriceLevel();
 
-        int first = list.add(101L, 10L, 1001L);
-        int second = list.add(102L, 20L, 1002L);
+        assertThat(list.peekHeadOrderId()).isEqualTo(-1L);
+        assertThat(list.peekHeadQuantity()).isEqualTo(-1L);
+        assertThat(list.peekHeadClientId()).isEqualTo(-1L);
+    }
+
+    @Test
+    void addAppendsOrderAndExposesAllFields() {
+        var list = new PriceLevel();
+
+        int first = list.addOrderSlot(101L, 10L, 1001L);
+        int second = list.addOrderSlot(102L, 20L, 1002L);
 
         assertThat(first).isEqualTo(0);
         assertThat(second).isEqualTo(1);
@@ -34,22 +45,22 @@ class OrderListTest {
         assertThat(list.peekHeadOrderId()).isEqualTo(101L);
         assertThat(list.peekHeadQuantity()).isEqualTo(10L);
         assertThat(list.peekHeadClientId()).isEqualTo(1001L);
-        assertThat(list.orderId(first)).isEqualTo(101L);
-        assertThat(list.quantity(first)).isEqualTo(10L);
-        assertThat(list.clientId(first)).isEqualTo(1001L);
-        assertThat(list.orderId(second)).isEqualTo(102L);
-        assertThat(list.quantity(second)).isEqualTo(20L);
-        assertThat(list.clientId(second)).isEqualTo(1002L);
+        assertThat(list.orderIdAt(first)).isEqualTo(101L);
+        assertThat(list.quantityAt(first)).isEqualTo(10L);
+        assertThat(list.clientIdAt(first)).isEqualTo(1001L);
+        assertThat(list.orderIdAt(second)).isEqualTo(102L);
+        assertThat(list.quantityAt(second)).isEqualTo(20L);
+        assertThat(list.clientIdAt(second)).isEqualTo(1002L);
     }
 
     @Test
     void removeHeadPreservesRemainingFifoAndVolume() {
-        var list = new OrderList();
-        int first = list.add(1L, 10L, 100L);
-        int second = list.add(2L, 20L, 200L);
-        int third = list.add(3L, 30L, 300L);
+        var list = new PriceLevel();
+        int first = list.addOrderSlot(1L, 10L, 100L);
+        int second = list.addOrderSlot(2L, 20L, 200L);
+        int third = list.addOrderSlot(3L, 30L, 300L);
 
-        assertThat(list.remove(first)).isEqualTo(1L);
+        assertThat(list.removeSlot(first)).isEqualTo(1L);
 
         assertThat(list.size()).isEqualTo(2);
         assertThat(list.totalVolume()).isEqualTo(50L);
@@ -63,13 +74,13 @@ class OrderListTest {
 
     @Test
     void removeMiddlePreservesFifoAndVolume() {
-        var list = new OrderList();
-        int first = list.add(1L, 10L, 100L);
-        int second = list.add(2L, 20L, 200L);
-        int third = list.add(3L, 30L, 300L);
-        int fourth = list.add(4L, 40L, 400L);
+        var list = new PriceLevel();
+        int first = list.addOrderSlot(1L, 10L, 100L);
+        int second = list.addOrderSlot(2L, 20L, 200L);
+        int third = list.addOrderSlot(3L, 30L, 300L);
+        int fourth = list.addOrderSlot(4L, 40L, 400L);
 
-        assertThat(list.remove(second)).isEqualTo(2L);
+        assertThat(list.removeSlot(second)).isEqualTo(2L);
 
         assertThat(list.size()).isEqualTo(3);
         assertThat(list.totalVolume()).isEqualTo(80L);
@@ -83,12 +94,12 @@ class OrderListTest {
 
     @Test
     void removeTailPreservesFifoAndUpdatesTail() {
-        var list = new OrderList();
-        int first = list.add(1L, 10L, 100L);
-        int second = list.add(2L, 20L, 200L);
-        int third = list.add(3L, 30L, 300L);
+        var list = new PriceLevel();
+        int first = list.addOrderSlot(1L, 10L, 100L);
+        int second = list.addOrderSlot(2L, 20L, 200L);
+        int third = list.addOrderSlot(3L, 30L, 300L);
 
-        assertThat(list.remove(third)).isEqualTo(3L);
+        assertThat(list.removeSlot(third)).isEqualTo(3L);
 
         assertThat(list.size()).isEqualTo(2);
         assertThat(list.totalVolume()).isEqualTo(30L);
@@ -102,10 +113,10 @@ class OrderListTest {
 
     @Test
     void removingOnlyOrderEmptiesList() {
-        var list = new OrderList();
-        int slot = list.add(1L, 10L, 100L);
+        var list = new PriceLevel();
+        int slot = list.addOrderSlot(1L, 10L, 100L);
 
-        assertThat(list.remove(slot)).isEqualTo(1L);
+        assertThat(list.removeSlot(slot)).isEqualTo(1L);
 
         assertThat(list.isEmpty()).isTrue();
         assertThat(list.size()).isZero();
@@ -113,47 +124,47 @@ class OrderListTest {
         assertThat(list.head()).isEqualTo(-1);
         assertThat(list.tail()).isEqualTo(-1);
 
-        assertThat(list.add(2L, 20L, 200L)).isEqualTo(slot);
+        assertThat(list.addOrderSlot(2L, 20L, 200L)).isEqualTo(slot);
         assertDrainsTo(list, 2L);
     }
 
     @Test
     void freeListReusesRemovedSlotsBeforeUnusedSlots() {
-        var list = new OrderList();
-        int first = list.add(101L, 10L, 1001L);
-        int second = list.add(102L, 20L, 1002L);
-        int third = list.add(103L, 30L, 1003L);
+        var list = new PriceLevel();
+        int first = list.addOrderSlot(101L, 10L, 1001L);
+        int second = list.addOrderSlot(102L, 20L, 1002L);
+        int third = list.addOrderSlot(103L, 30L, 1003L);
 
-        assertThat(list.remove(second)).isEqualTo(102L);
-        assertThat(list.remove(first)).isEqualTo(101L);
+        assertThat(list.removeSlot(second)).isEqualTo(102L);
+        assertThat(list.removeSlot(first)).isEqualTo(101L);
 
-        assertThat(list.add(104L, 40L, 1004L)).isEqualTo(first);
-        assertThat(list.add(105L, 50L, 1005L)).isEqualTo(second);
-        assertThat(list.add(106L, 60L, 1006L)).isEqualTo(3);
+        assertThat(list.addOrderSlot(104L, 40L, 1004L)).isEqualTo(first);
+        assertThat(list.addOrderSlot(105L, 50L, 1005L)).isEqualTo(second);
+        assertThat(list.addOrderSlot(106L, 60L, 1006L)).isEqualTo(3);
 
         assertThat(list.size()).isEqualTo(4);
         assertThat(list.totalVolume()).isEqualTo(180L);
         assertThat(list.head()).isEqualTo(third);
         assertThat(list.tail()).isEqualTo(3);
-        assertThat(list.orderId(first)).isEqualTo(104L);
-        assertThat(list.quantity(first)).isEqualTo(40L);
-        assertThat(list.clientId(first)).isEqualTo(1004L);
-        assertThat(list.orderId(second)).isEqualTo(105L);
-        assertThat(list.quantity(second)).isEqualTo(50L);
-        assertThat(list.clientId(second)).isEqualTo(1005L);
+        assertThat(list.orderIdAt(first)).isEqualTo(104L);
+        assertThat(list.quantityAt(first)).isEqualTo(40L);
+        assertThat(list.clientIdAt(first)).isEqualTo(1004L);
+        assertThat(list.orderIdAt(second)).isEqualTo(105L);
+        assertThat(list.quantityAt(second)).isEqualTo(50L);
+        assertThat(list.clientIdAt(second)).isEqualTo(1005L);
         assertDrainsTo(list, 103L, 104L, 105L, 106L);
     }
 
     @Test
     void updateQuantityAdjustsVolumeWithoutChangingOrder() {
-        var list = new OrderList();
-        list.add(1L, 10L, 100L);
-        int middle = list.add(2L, 20L, 200L);
-        int last = list.add(3L, 30L, 300L);
+        var list = new PriceLevel();
+        list.addOrderSlot(1L, 10L, 100L);
+        int middle = list.addOrderSlot(2L, 20L, 200L);
+        int last = list.addOrderSlot(3L, 30L, 300L);
 
         list.updateQuantity(middle, 5L);
 
-        assertThat(list.quantity(middle)).isEqualTo(5L);
+        assertThat(list.quantityAt(middle)).isEqualTo(5L);
         assertThat(list.totalVolume()).isEqualTo(45L);
         assertThat(list.size()).isEqualTo(3);
         assertThat(list.head()).isEqualTo(0);
@@ -162,17 +173,17 @@ class OrderListTest {
 
         list.updateQuantity(middle, 25L);
 
-        assertThat(list.quantity(middle)).isEqualTo(25L);
+        assertThat(list.quantityAt(middle)).isEqualTo(25L);
         assertThat(list.totalVolume()).isEqualTo(65L);
         assertDrainsTo(list, 1L, 2L, 3L);
     }
 
     @Test
     void moveToTailMovesHeadAndPreservesVolume() {
-        var list = new OrderList();
-        int first = list.add(1L, 10L, 100L);
-        int second = list.add(2L, 20L, 200L);
-        int third = list.add(3L, 30L, 300L);
+        var list = new PriceLevel();
+        int first = list.addOrderSlot(1L, 10L, 100L);
+        int second = list.addOrderSlot(2L, 20L, 200L);
+        int third = list.addOrderSlot(3L, 30L, 300L);
 
         list.moveToTail(first);
 
@@ -180,19 +191,19 @@ class OrderListTest {
         assertThat(list.totalVolume()).isEqualTo(60L);
         assertThat(list.head()).isEqualTo(second);
         assertThat(list.tail()).isEqualTo(first);
-        assertThat(list.orderId(first)).isEqualTo(1L);
-        assertThat(list.quantity(first)).isEqualTo(10L);
-        assertThat(list.clientId(first)).isEqualTo(100L);
+        assertThat(list.orderIdAt(first)).isEqualTo(1L);
+        assertThat(list.quantityAt(first)).isEqualTo(10L);
+        assertThat(list.clientIdAt(first)).isEqualTo(100L);
         assertDrainsTo(list, 2L, 3L, 1L);
     }
 
     @Test
     void moveToTailMovesMiddleWithoutChangingOthers() {
-        var list = new OrderList();
-        int first = list.add(1L, 10L, 100L);
-        int second = list.add(2L, 20L, 200L);
-        int third = list.add(3L, 30L, 300L);
-        int fourth = list.add(4L, 40L, 400L);
+        var list = new PriceLevel();
+        int first = list.addOrderSlot(1L, 10L, 100L);
+        int second = list.addOrderSlot(2L, 20L, 200L);
+        int third = list.addOrderSlot(3L, 30L, 300L);
+        int fourth = list.addOrderSlot(4L, 40L, 400L);
 
         list.moveToTail(second);
 
@@ -206,9 +217,9 @@ class OrderListTest {
 
     @Test
     void moveToTailIsNoOpForTailAndSingleOrder() {
-        var list = new OrderList();
-        int first = list.add(1L, 10L, 100L);
-        int second = list.add(2L, 20L, 200L);
+        var list = new PriceLevel();
+        int first = list.addOrderSlot(1L, 10L, 100L);
+        int second = list.addOrderSlot(2L, 20L, 200L);
 
         list.moveToTail(second);
         list.moveToTail(first);
@@ -223,12 +234,12 @@ class OrderListTest {
 
     @Test
     void rejectsOrderWhenCapacityIsReachedAndReusesFreedSlot() {
-        var list = new OrderList();
+        var list = new PriceLevel();
         for (long id = 1L; id <= 512L; id++) {
-            assertThat(list.add(id, 1L, id + 1000L)).isEqualTo((int) (id - 1L));
+            assertThat(list.addOrderSlot(id, 1L, id + 1000L)).isEqualTo((int) (id - 1L));
         }
 
-        assertThat(list.add(513L, 1L, 1513L)).isEqualTo(-1);
+        assertThat(list.addOrderSlot(513L, 1L, 1513L)).isEqualTo(-1);
         assertThat(list.size()).isEqualTo(512);
         assertThat(list.totalVolume()).isEqualTo(512L);
         assertThat(list.peekHeadOrderId()).isEqualTo(1L);
@@ -236,22 +247,22 @@ class OrderListTest {
         assertThat(list.peekHeadClientId()).isEqualTo(1001L);
 
         int head = list.head();
-        assertThat(list.remove(head)).isEqualTo(1L);
-        assertThat(list.add(513L, 2L, 1513L)).isEqualTo(head);
+        assertThat(list.removeSlot(head)).isEqualTo(1L);
+        assertThat(list.addOrderSlot(513L, 2L, 1513L)).isEqualTo(head);
         assertThat(list.size()).isEqualTo(512);
         assertThat(list.totalVolume()).isEqualTo(513L);
     }
 
     @Test
     void resetClearsNonEmptyListAndRestoresAllSlots() {
-        var list = new OrderList();
+        var list = new PriceLevel();
         for (long id = 1L; id <= 10L; id++) {
-            list.add(id, id, id + 100L);
+            list.addOrderSlot(id, id, id + 100L);
         }
-        list.remove(0);
-        list.remove(3);
+        list.removeSlot(0);
+        list.removeSlot(3);
 
-        list.reset();
+        list.reset(PRICE_TICKS);
 
         assertThat(list.isEmpty()).isTrue();
         assertThat(list.size()).isZero();
@@ -260,7 +271,7 @@ class OrderListTest {
         assertThat(list.tail()).isEqualTo(-1);
 
         for (long id = 1L; id <= 512L; id++) {
-            assertThat(list.add(id, 1L, id + 1000L)).isNotNegative();
+            assertThat(list.addOrderSlot(id, 1L, id + 1000L)).isNotNegative();
         }
         assertThat(list.size()).isEqualTo(512);
         assertThat(list.totalVolume()).isEqualTo(512L);
@@ -270,25 +281,25 @@ class OrderListTest {
 
         for (long expected = 1L; expected <= 512L; expected++) {
             assertThat(list.peekHeadOrderId()).isEqualTo(expected);
-            assertThat(list.remove(list.head())).isEqualTo(expected);
+            assertThat(list.removeSlot(list.head())).isEqualTo(expected);
         }
         assertThat(list.isEmpty()).isTrue();
     }
 
     @Test
     void churnPastCapacityAfterResetMaintainsFifoAndVolume() {
-        var list = new OrderList();
+        var list = new PriceLevel();
         for (long id = 1L; id <= 100L; id++) {
-            list.add(id, 1L, id);
+            list.addOrderSlot(id, 1L, id);
         }
-        list.reset();
+        list.reset(PRICE_TICKS);
 
         for (long id = 1L; id <= 512L; id++) {
-            assertThat(list.add(id, 1L, id)).isNotNegative();
+            assertThat(list.addOrderSlot(id, 1L, id)).isNotNegative();
         }
         for (long nextId = 513L; nextId <= 2512L; nextId++) {
-            assertThat(list.remove(list.head())).isEqualTo(nextId - 512L);
-            assertThat(list.add(nextId, 1L, nextId)).isNotNegative();
+            assertThat(list.removeSlot(list.head())).isEqualTo(nextId - 512L);
+            assertThat(list.addOrderSlot(nextId, 1L, nextId)).isNotNegative();
         }
 
         assertThat(list.size()).isEqualTo(512);
@@ -299,7 +310,7 @@ class OrderListTest {
         for (long expected = 2001L; expected <= 2512L; expected++) {
             assertThat(list.peekHeadOrderId()).isEqualTo(expected);
             assertThat(list.peekHeadQuantity()).isEqualTo(1L);
-            assertThat(list.remove(list.head())).isEqualTo(expected);
+            assertThat(list.removeSlot(list.head())).isEqualTo(expected);
         }
         assertThat(list.isEmpty()).isTrue();
         assertThat(list.size()).isZero();
@@ -308,10 +319,10 @@ class OrderListTest {
         assertThat(list.tail()).isEqualTo(-1);
     }
 
-    private static void assertDrainsTo(OrderList list, long... expectedOrderIds) {
+    private static void assertDrainsTo(PriceLevel list, long... expectedOrderIds) {
         for (long expectedOrderId : expectedOrderIds) {
             assertThat(list.peekHeadOrderId()).isEqualTo(expectedOrderId);
-            assertThat(list.remove(list.head())).isEqualTo(expectedOrderId);
+            assertThat(list.removeSlot(list.head())).isEqualTo(expectedOrderId);
         }
         assertThat(list.isEmpty()).isTrue();
         assertThat(list.size()).isZero();

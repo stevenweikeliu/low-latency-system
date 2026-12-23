@@ -45,7 +45,7 @@ class PriceLevelTest {
         level.addOrder(1, 10, 100);
         level.addOrder(2, 20, 200);
 
-        level.updateHeadQuantity(4);
+        assertThat(level.updateHeadQuantity(4)).isEqualTo(1L);
 
         assertThat(level.peekHeadOrderId()).isEqualTo(1);
         assertThat(level.peekHeadQuantity()).isEqualTo(4);
@@ -61,7 +61,7 @@ class PriceLevelTest {
         level.addOrder(1, 10, 100);
         level.addOrder(2, 20, 200);
 
-        level.updateHeadQuantity(0);
+        assertThat(level.updateHeadQuantity(0)).isEqualTo(1L);
 
         assertThat(level.getOrderCount()).isEqualTo(1);
         assertThat(level.getTotalVolume()).isEqualTo(20);

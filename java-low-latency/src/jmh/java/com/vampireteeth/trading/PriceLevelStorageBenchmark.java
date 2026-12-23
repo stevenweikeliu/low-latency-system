@@ -12,8 +12,7 @@ import org.openjdk.jmh.annotations.State;
 import java.util.concurrent.TimeUnit;
 
 /**
- * JMH microbenchmarks for {@link OrderList}, the fixed-capacity intrusive doubly linked
- * storage behind a {@link PriceLevel}.
+ * JMH microbenchmarks for {@link PriceLevel}'s fixed-capacity intrusive doubly linked storage.
  *
  * <p>Covers the operations the cancel/modify path adds on top of the matching loop:
  * append at tail (fresh and reusing a freed slot), remove head/middle/tail, move-to-tail
@@ -27,19 +26,20 @@ import java.util.concurrent.TimeUnit;
  * other; the steady-state composites use iteration-level setup and are the figures to quote
  * for sustained remove+append churn.
  *
- * <p>Run with {@code ./gradlew jmh -PjmhInclude=OrderListBenchmark} or directly, e.g.
- * {@code java -cp build/libs/java-low-latency-0.0.1-SNAPSHOT-jmh.jar:<jmh deps> org.openjdk.jmh.Main OrderListBenchmark -prof gc}.
+ * <p>Run with {@code ./gradlew jmh -PjmhInclude=PriceLevelStorageBenchmark} or directly, e.g.
+ * {@code java -cp build/libs/java-low-latency-0.0.1-SNAPSHOT-jmh.jar:<jmh deps> org.openjdk.jmh.Main PriceLevelStorageBenchmark -prof gc}.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
-public class OrderListBenchmark {
+public class PriceLevelStorageBenchmark {
 
+    private static final long PRICE_TICKS = OrderBook.ticks(200.00);
     private static final long ORDER_QTY = 100L;
     private static final long CLIENT_ID = 42L;
 
     /**
-     * Orders pre-loaded before a measured call. Must stay well below {@link OrderList}'s
-     * 512-slot capacity; {@link #fill(OrderList)} fails loudly if an append is rejected.
+     * Orders pre-loaded before a measured call. Must stay well below {@link PriceLevel}'s
+     * 512-slot capacity; {@link #fill(PriceLevel)} fails loudly if an append is rejected.
      */
     private static final int PRE_FILL = 128;
 
@@ -52,12 +52,12 @@ public class OrderListBenchmark {
     /** Id used by measured appends; never collides with the 1..PRE_FILL pre-filled range. */
     private static final long NEXT_ORDER_ID = PRE_FILL + 1L;
 
-    private static void fill(OrderList list) {
-        list.reset();
+    private static void fill(PriceLevel level) {
+        level.reset(PRICE_TICKS);
         for (long orderId = 1L; orderId <= PRE_FILL; orderId++) {
-            if (list.add(orderId, ORDER_QTY, CLIENT_ID) < 0) {
+            if (level.addOrderSlot(orderId, ORDER_QTY, CLIENT_ID) < 0) {
                 throw new IllegalStateException(
-                        "OrderList rejected order " + orderId + "; PRE_FILL=" + PRE_FILL
+                        "PriceLevel rejected order " + orderId + "; PRE_FILL=" + PRE_FILL
                                 + " exceeds the list capacity");
             }
         }
@@ -66,7 +66,7 @@ public class OrderListBenchmark {
     /** List rebuilt before every invocation for benchmarks that mutate it. */
     @State(Scope.Thread)
     public static class DrainingList {
-        final OrderList list = new OrderList();
+        final PriceLevel list = new PriceLevel();
 
         @Setup(Level.Invocation)
         public void setUp() {
@@ -77,31 +77,31 @@ public class OrderListBenchmark {
     /** Pre-filled list with one removed slot, so the measured add pops the free list. */
     @State(Scope.Thread)
     public static class ListWithFreedSlot {
-        final OrderList list = new OrderList();
+        final PriceLevel list = new PriceLevel();
 
         @Setup(Level.Invocation)
         public void setUp() {
             fill(list);
-            list.remove(list.head());
+            list.removeSlot(list.head());
         }
     }
 
     /** List kept near capacity across iterations for steady-state churn benchmarks. */
     @State(Scope.Thread)
     public static class ChurningList {
-        final OrderList list = new OrderList();
+        final PriceLevel list = new PriceLevel();
         final int[] slots = new int[PRE_FILL];
         int cursor;
         long nextOrderId;
 
         @Setup(Level.Iteration)
         public void setUp() {
-            list.reset();
+            list.reset(PRICE_TICKS);
             for (int i = 0; i < PRE_FILL; i++) {
-                int slot = list.add(i + 1L, ORDER_QTY, CLIENT_ID);
+                int slot = list.addOrderSlot(i + 1L, ORDER_QTY, CLIENT_ID);
                 if (slot < 0) {
                     throw new IllegalStateException(
-                            "OrderList rejected order " + (i + 1L) + "; PRE_FILL=" + PRE_FILL
+                            "PriceLevel rejected order " + (i + 1L) + "; PRE_FILL=" + PRE_FILL
                                     + " exceeds the list capacity");
                 }
                 slots[i] = slot;
@@ -125,13 +125,13 @@ public class OrderListBenchmark {
     /** Append a new order to the tail using the next never-used slot. */
     @Benchmark
     public int appendTail(DrainingList s) {
-        return s.list.add(NEXT_ORDER_ID, ORDER_QTY, CLIENT_ID);
+        return s.list.addOrderSlot(NEXT_ORDER_ID, ORDER_QTY, CLIENT_ID);
     }
 
     /** Append a new order to the tail by popping a previously removed slot from the free list. */
     @Benchmark
     public int appendReusingFreedSlot(ListWithFreedSlot s) {
-        return s.list.add(NEXT_ORDER_ID, ORDER_QTY, CLIENT_ID);
+        return s.list.addOrderSlot(NEXT_ORDER_ID, ORDER_QTY, CLIENT_ID);
     }
 
     // ─── Removal ──────────────────────────────────────────────────────────
@@ -139,19 +139,19 @@ public class OrderListBenchmark {
     /** Unlink and free the head order. */
     @Benchmark
     public long removeHead(DrainingList s) {
-        return s.list.remove(s.list.head());
+        return s.list.removeSlot(s.list.head());
     }
 
     /** Unlink and free a middle order, relinking its neighbours. */
     @Benchmark
     public long removeMiddle(DrainingList s) {
-        return s.list.remove(MIDDLE_SLOT);
+        return s.list.removeSlot(MIDDLE_SLOT);
     }
 
     /** Unlink and free the tail order, updating the tail pointer. */
     @Benchmark
     public long removeTail(DrainingList s) {
-        return s.list.remove(s.list.tail());
+        return s.list.removeSlot(s.list.tail());
     }
 
     // ─── Priority changes / quantity updates ──────────────────────────────
@@ -177,7 +177,7 @@ public class OrderListBenchmark {
     /** Recycle the list back into the book's level pool in O(1). */
     @Benchmark
     public void reset(DrainingList s) {
-        s.list.reset();
+        s.list.reset(PRICE_TICKS);
     }
 
     // ─── Steady state ─────────────────────────────────────────────────────
@@ -186,8 +186,8 @@ public class OrderListBenchmark {
     @Benchmark
     public long removeHeadThenAppend(ChurningList s) {
         var list = s.list;
-        long removedOrderId = list.remove(list.head());
-        return list.add(s.nextOrderId++, ORDER_QTY, CLIENT_ID) < 0 ? -1L : removedOrderId;
+        long removedOrderId = list.removeSlot(list.head());
+        return list.addOrderSlot(s.nextOrderId++, ORDER_QTY, CLIENT_ID) < 0 ? -1L : removedOrderId;
     }
 
     /**
@@ -197,7 +197,7 @@ public class OrderListBenchmark {
     @Benchmark
     public long removeArbitraryThenAppend(ChurningList s) {
         var list = s.list;
-        long removedOrderId = list.remove(s.nextSlotForArbitraryChurn());
-        return list.add(s.nextOrderId++, ORDER_QTY, CLIENT_ID) < 0 ? -1L : removedOrderId;
+        long removedOrderId = list.removeSlot(s.nextSlotForArbitraryChurn());
+        return list.addOrderSlot(s.nextOrderId++, ORDER_QTY, CLIENT_ID) < 0 ? -1L : removedOrderId;
     }
 }

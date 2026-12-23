@@ -16,8 +16,8 @@ import java.util.Arrays;
  * </pre>
  *
  * <ul>
- *   <li>{@code slot}: index of the order in its {@link PriceLevel}'s {@link OrderList},
- *       width derived from {@link OrderList#CAPACITY}.</li>
+ *   <li>{@code slot}: index of the order in its {@link PriceLevel},
+ *       width derived from {@link PriceLevel#CAPACITY}.</li>
  *   <li>{@code levelPoolIdx}: index of the {@link PriceLevel} in {@link #levelPool},
  *       width derived from {@link #LEVEL_POOL_CAPACITY}.</li>
  *   <li>{@code side}: one bit ({@link Side#BUY} or {@link Side#SELL}) stored above the
@@ -42,17 +42,17 @@ public class ZeroAllocationOrderBook implements OrderBook {
     private static final long MISSING_LOCATION = -1L;
 
     // Location bit layout derived from the current storage capacities (see class Javadoc).
-    private static final int SLOT_BITS = Integer.numberOfTrailingZeros(OrderList.CAPACITY);
+    private static final int SLOT_BITS = Integer.numberOfTrailingZeros(PriceLevel.CAPACITY);
     private static final int LEVEL_BITS = Integer.numberOfTrailingZeros(LEVEL_POOL_CAPACITY);
     private static final int SIDE_SHIFT = SLOT_BITS + LEVEL_BITS;
     private static final long SLOT_MASK = (1L << SLOT_BITS) - 1L;
     private static final long LEVEL_MASK = (1L << LEVEL_BITS) - 1L;
 
     static {
-        if (Integer.bitCount(OrderList.CAPACITY) != 1 || OrderList.CAPACITY <= 0
+        if (Integer.bitCount(PriceLevel.CAPACITY) != 1 || PriceLevel.CAPACITY <= 0
                 || Integer.bitCount(LEVEL_POOL_CAPACITY) != 1 || LEVEL_POOL_CAPACITY <= 0) {
             throw new ExceptionInInitializerError(
-                    "OrderList and level pool capacities must be positive powers of two");
+                    "PriceLevel and level pool capacities must be positive powers of two");
         }
         if (SIDE_SHIFT >= Long.SIZE - 1) {
             throw new ExceptionInInitializerError(
@@ -112,7 +112,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     @Override
-    public void insertNewOrder(long orderId, long clientId, long price, long qty, long seq, int side) {
+    public boolean insertNewOrder(long orderId, long clientId, long price, long qty, long seq, int side) {
         long location;
         if (side == Side.BUY) {
             // BUY
@@ -121,72 +121,93 @@ public class ZeroAllocationOrderBook implements OrderBook {
             // SELL
             location = insertSell(orderId, clientId, price, qty);
         }
-        if (location != MISSING_LOCATION) {
-            // Active order ids are unique per book; never overwrite an existing entry.
-            orderIndex.putIfAbsent(orderId, location);
+        if (location == MISSING_LOCATION) {
+            return false;
         }
+        if (orderIndex.putIfAbsent(orderId, location) != MISSING_LOCATION) {
+            // Roll back the level insertion when the order id is already active.
+            removeRestingOrder(location);
+            return false;
+        }
+        return true;
     }
 
     private long insertSell(long orderId, long clientId, long price, long qty) {
         int priceIndex = priceIndex(price);
         int idx = askLevelIndexByPrice[priceIndex];
         PriceLevel level;
-        if (idx < 0) {
+        boolean newLevel = idx < 0;
+        if (newLevel) {
+            if (askLevelCount == MAX_PRICE_LEVELS) {
+                throw OrderBook.ASK_PRICE_ARRAY_FULL;
+            }
             // get a new price level from pool
             idx = levelPool.acquire();
             if (idx < 0) {
                 // full
                 throw OrderBook.PRICE_LEVEL_POOL_FULL;
             }
-            if (askLevelCount == MAX_PRICE_LEVELS) {
-                // Nothing will be done for now
-                throw OrderBook.ASK_PRICE_ARRAY_FULL;
-            }
             level = levelPool.get(idx);
             level.setPriceTicks(price);
+        } else {
+            level = levelPool.get(idx);
+        }
+        // Add order to the priceLevel
+        int slot = level.addOrderSlot(orderId, qty, clientId);
+        if (slot < 0) {
+            if (newLevel) {
+                levelPool.release(idx);
+            }
+            return MISSING_LOCATION;
+        }
+        if (newLevel) {
             askLevelIndexByPrice[priceIndex] = idx;
             askLevelCount++;
             priceBook.insertAsk(priceIndex);
             if (bestAskPriceLevel == null || price < bestAskPriceLevel.getPriceTicks()) {
                 bestAskPriceLevel = level;
             }
-        } else {
-            level = levelPool.get(idx);
         }
-        // Add order to the priceLevel
-        int slot = level.addOrderSlot(orderId, qty, clientId);
-        return slot < 0 ? MISSING_LOCATION : packLocation(Side.SELL, idx, slot);
+        return packLocation(Side.SELL, idx, slot);
     }
 
     private long insertBuy(long orderId, long clientId, long price, long qty) {
         int priceIndex = priceIndex(price);
         int idx = bidLevelIndexByPrice[priceIndex];
         PriceLevel level;
-        if (idx < 0) {
+        boolean newLevel = idx < 0;
+        if (newLevel) {
+            if (bidLevelCount == MAX_PRICE_LEVELS) {
+                throw OrderBook.BID_PRICE_ARRAY_FULL;
+            }
             // get a new price level from pool
             idx = levelPool.acquire();
             if (idx < 0) {
                 // full
                 throw OrderBook.PRICE_LEVEL_POOL_FULL;
             }
-            if (bidLevelCount == MAX_PRICE_LEVELS) {
-                // Nothing will be done for now
-                throw OrderBook.BID_PRICE_ARRAY_FULL;
-            }
             level = levelPool.get(idx);
             level.setPriceTicks(price);
+        } else {
+            level = levelPool.get(idx);
+        }
+        // Add order to the priceLevel
+        int slot = level.addOrderSlot(orderId, qty, clientId);
+        if (slot < 0) {
+            if (newLevel) {
+                levelPool.release(idx);
+            }
+            return MISSING_LOCATION;
+        }
+        if (newLevel) {
             bidLevelIndexByPrice[priceIndex] = idx;
             bidLevelCount++;
             priceBook.insertBid(priceIndex);
             if (bestBidPriceLevel == null || price > bestBidPriceLevel.getPriceTicks()) {
                 bestBidPriceLevel = level;
             }
-        } else {
-            level = levelPool.get(idx);
         }
-        // Add order to the priceLevel
-        int slot = level.addOrderSlot(orderId, qty, clientId);
-        return slot < 0 ? MISSING_LOCATION : packLocation(Side.BUY, idx, slot);
+        return packLocation(Side.BUY, idx, slot);
     }
 
     private static long packLocation(int side, int levelPoolIdx, int slot) {
@@ -208,11 +229,18 @@ public class ZeroAllocationOrderBook implements OrderBook {
     }
 
     private int priceIndex(long price) {
-        int index = (int) (price - minPriceTick);
-        if (index < 0 || index >= MAX_PRICE_INDEXES) {
+        if (!inPriceRange(price)) {
             throw PRICE_OUT_OF_RANGE;
         }
-        return index;
+        return (int) (price - minPriceTick);
+    }
+
+    private boolean inPriceRange(long price) {
+        if (price < minPriceTick) {
+            return false;
+        }
+        long delta = price - minPriceTick;
+        return delta >= 0 && delta < MAX_PRICE_INDEXES;
     }
 
     @Override
@@ -260,9 +288,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
         PriceLevel priceLevel = bestAskPriceLevel;
         if (priceLevel == null) return;
         if (quantity == 0) {
-            long orderId = priceLevel.peekHeadOrderId();
-            priceLevel.updateHeadQuantity(0);
-            orderIndex.remove(orderId);
+            orderIndex.remove(priceLevel.updateHeadQuantity(0));
         } else {
             priceLevel.updateHeadQuantity(quantity);
         }
@@ -276,9 +302,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
         PriceLevel priceLevel = bestBidPriceLevel;
         if (priceLevel == null) return;
         if (quantity == 0) {
-            long orderId = priceLevel.peekHeadOrderId();
-            priceLevel.updateHeadQuantity(0);
-            orderIndex.remove(orderId);
+            orderIndex.remove(priceLevel.updateHeadQuantity(0));
         } else {
             priceLevel.updateHeadQuantity(quantity);
         }
@@ -316,8 +340,7 @@ public class ZeroAllocationOrderBook implements OrderBook {
 
     @Override
     public boolean priceRangeCheck(long price, int side) {
-        var priceIndex = (int)price - minPriceTick;
-        return priceIndex >= 0 && priceIndex < BitSet3LevelIndexPriceBook.MAX_ALLOWED_INDEX;
+        return inPriceRange(price);
     }
 
     @Override

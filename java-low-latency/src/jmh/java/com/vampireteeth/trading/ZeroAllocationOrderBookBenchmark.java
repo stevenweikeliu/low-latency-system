@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
  * cancel-then-reinsert churn composite, and the matching loop's fill-head/rest-residual
  * composite.
  *
- * <p>Unlike {@link PriceLevelBenchmark} and {@link OrderListBenchmark}, a book cannot be
+ * <p>Unlike {@link PriceLevelBenchmark} and {@link PriceLevelStorageBenchmark}, a book cannot be
  * reconstructed per invocation: each book preallocates the full pooled level set. Mutating
  * states therefore construct one pre-filled book per trial and restore only the one or two
  * orders the measured call consumes in {@code Level.Invocation} setup. Isolated mutator
@@ -46,7 +46,7 @@ public class ZeroAllocationOrderBookBenchmark {
     private static final long ORDER_QTY = 100L;
 
     /**
-     * Orders pre-loaded before a measured call. Must stay well below {@link OrderList}'s
+     * Orders pre-loaded before a measured call. Must stay well below {@link PriceLevel}'s
      * 512-slot capacity; state setup fails loudly if an insertion is rejected.
      */
     private static final int PRE_FILL = 128;

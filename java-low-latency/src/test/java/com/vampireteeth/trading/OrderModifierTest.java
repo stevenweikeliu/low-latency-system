@@ -215,6 +215,26 @@ class OrderModifierTest {
     }
 
     @Test
+    void modifyPriceChangeStopsAtTheResultCapWithoutMutatingBeyondRecordedResults() {
+        for (long orderId = 1; orderId <= 16; orderId++) {
+            matcher.matchNew(book, newOrder(orderId, 100 + orderId, Side.SELL, 2_000_000, 1));
+        }
+        matcher.matchNew(book, newOrder(100, 900, Side.BUY, 1_999_000, 100));
+        OrderEvent modify = modifyOrder(100, 900, Side.BUY, 2_000_200, 100);
+
+        modifier.modify(book, modify);
+
+        assertThat(modify.resultCount()).isEqualTo(16);
+        assertThat(modify.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_CANCELLED);
+        assertThat(modify.resultType(15)).isEqualTo(OrderEvent.ResultType.RESULT_PARTIAL_EXECUTED);
+        assertThat(modify.remainingQty()).isEqualTo(85);
+        assertThat(book.findOrder(100)).isEqualTo(-1);
+        assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+        assertThat(book.bestAskOrderId()).isEqualTo(16);
+        assertThat(book.bestAskLevel().getOrderCount()).isEqualTo(1);
+    }
+
+    @Test
     void modifyPriceChangeSelfTradeCancelsWithoutRestingAResidual() {
         matcher.matchNew(book, newOrder(1, 200, Side.SELL, 1_999_800, 100));
         matcher.matchNew(book, newOrder(2, 200, Side.BUY, 1_999_000, 100));

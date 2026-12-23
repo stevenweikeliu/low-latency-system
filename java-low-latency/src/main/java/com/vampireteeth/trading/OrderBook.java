@@ -27,7 +27,13 @@ public interface OrderBook {
 
     PriceLevel bestAskLevel();
 
-    void insertNewOrder(long orderId, long clientId, long price, long remaining, long seq, int side);
+    /**
+     * Adds a resting order to the book and indexes it by {@code orderId}.
+     *
+     * @return {@code true} when the order was inserted, {@code false} when the order id is
+     *         already active or its price level is full
+     */
+    boolean insertNewOrder(long orderId, long clientId, long price, long remaining, long seq, int side);
 
     long bestAskClientId();
 

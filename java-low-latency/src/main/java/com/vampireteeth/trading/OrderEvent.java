@@ -21,6 +21,9 @@ public class OrderEvent {
         static final byte ORDER_NOT_FOUND = 1;
         static final byte INVALID_QUANTITY = 2;
         static final byte PRICE_OUT_OF_RANGE = 3;
+        static final byte DUPLICATE_ORDER_ID = 4;
+        static final byte PRICE_LEVEL_FULL = 5;
+        static final byte BOOK_FULL = 6;
     }
 
     long orderId;
@@ -143,6 +146,10 @@ public class OrderEvent {
         return resultCount;
     }
 
+    public boolean hasResultCapacity() {
+        return resultCount < MAX_RESULT_COUNT;
+    }
+
     public byte failureReason(int i) {
         if (!hasResult(i)) return 0;
         return getByte(i, OFF_FAIL_REASON);
@@ -201,6 +208,7 @@ public class OrderEvent {
 
     public void setPriceRejectedResult() {
         if (resultCount >= MAX_RESULT_COUNT) return;
+        putByte(resultCount, OFF_FAIL_REASON, (byte) 0);
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_PRICE_REJECTED);
     }
 
