@@ -24,6 +24,8 @@ public class OrderEvent {
         static final byte DUPLICATE_ORDER_ID = 4;
         static final byte PRICE_LEVEL_FULL = 5;
         static final byte BOOK_FULL = 6;
+        static final byte UNSUPPORTED_ORDER_TYPE = 7;
+        static final byte MARKET_ORDER_UNFILLED = 8;
     }
 
     long orderId;
@@ -33,6 +35,7 @@ public class OrderEvent {
     long quantity;
     int side;          // Side.BUY or Side.SELL
     int action;        // OrderAction.NEW, CANCEL, or MODIFY
+    int orderType;     // OrderType.LIMIT or OrderType.MARKET
     long seq;          // arrival sequence (time-priority tiebreaker)
 
     private static final int MAX_RESULT_COUNT = 16;
@@ -102,6 +105,7 @@ public class OrderEvent {
         quantity = 0;
         side = Side.BUY;
         action = OrderAction.NEW;
+        orderType = OrderType.LIMIT;
         seq = 0;
 
         resultCount = 0;
@@ -138,6 +142,10 @@ public class OrderEvent {
         return action;
     }
 
+    public int orderType() {
+        return orderType;
+    }
+
     public long seq() {
         return seq;
     }
@@ -147,7 +155,11 @@ public class OrderEvent {
     }
 
     public boolean hasResultCapacity() {
-        return resultCount < MAX_RESULT_COUNT;
+        return hasResultCapacity(0);
+    }
+
+    public boolean hasResultCapacity(int reservedSlots) {
+        return resultCount < MAX_RESULT_COUNT - reservedSlots;
     }
 
     public byte failureReason(int i) {
@@ -249,6 +261,14 @@ public class OrderEvent {
     public void setCancelled() {
         if (resultCount >= MAX_RESULT_COUNT) return;
         putByte(resultCount, OFF_FAIL_REASON, (byte) 0);
+        putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_CANCELLED);
+    }
+
+    public void setCancelledResult(byte reason, long remainingQuantity) {
+        if (resultCount >= MAX_RESULT_COUNT) return;
+        remainingQty = remainingQuantity;
+        remainingInitialized = true;
+        putByte(resultCount, OFF_FAIL_REASON, reason);
         putInt(resultCount, OFF_RES_TYPE, ResultType.RESULT_CANCELLED);
     }
 

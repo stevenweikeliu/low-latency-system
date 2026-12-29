@@ -95,4 +95,53 @@ class OrderEventTest {
         assertThat(event.restingOrderId(15)).isEqualTo(15L);
         assertThat(event.executedPriceTicks(15)).isEqualTo(2_000_015L);
     }
+
+    @Test
+    void resetDefaultsOrderTypeToLimit() {
+        OrderEvent event = event(100L);
+        event.orderType = OrderType.MARKET;
+
+        event.reset();
+
+        assertThat(event.orderType()).isEqualTo(OrderType.LIMIT);
+    }
+
+    @Test
+    void cancelledResultWriterOverwritesStaleFailureReasonAndInitializesRemaining() {
+        OrderEvent event = event(250L);
+        event.setRejectedResult(OrderEvent.RejectionReason.INVALID_QUANTITY);
+        event.incResultCount();
+
+        event.reset();
+        event.quantity = 250L;
+        event.setCancelledResult(OrderEvent.RejectionReason.MARKET_ORDER_UNFILLED, 190L);
+        event.incResultCount();
+
+        assertThat(event.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_CANCELLED);
+        assertThat(event.failureReason(0))
+                .isEqualTo(OrderEvent.RejectionReason.MARKET_ORDER_UNFILLED);
+        assertThat(event.remainingQty()).isEqualTo(190L);
+        assertThat(event.isCancelled()).isTrue();
+    }
+
+    @Test
+    void reservedResultCapacityAccountsForTheReservedSlot() {
+        OrderEvent event = event(1_000L);
+        for (int i = 0; i < 14; i++) {
+            event.setExecutionResult(2_000_000L + i, 1L, i, 100L);
+            event.incResultCount();
+        }
+        assertThat(event.hasResultCapacity(1)).isTrue();
+
+        event.setExecutionResult(2_000_014L, 1L, 14, 100L);
+        event.incResultCount();
+
+        assertThat(event.resultCount()).isEqualTo(15);
+        assertThat(event.hasResultCapacity()).isTrue();
+        assertThat(event.hasResultCapacity(1)).isFalse();
+
+        event.setCancelledResult(OrderEvent.RejectionReason.MARKET_ORDER_UNFILLED, 1L);
+        event.incResultCount();
+        assertThat(event.hasResultCapacity()).isFalse();
+    }
 }
