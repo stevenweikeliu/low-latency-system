@@ -57,7 +57,8 @@ measured and compared against the equivalent crossing limit-order path. The exis
   `OrderMatcher`, and `OrderEvent`, with `@Setup(Level.Invocation)` that:
   - cancels any leftovers from the previous invocation (needed for the cap scenario),
   - inserts `BATCH_SIZE * ordersPerOp` fresh resting sell orders,
-  - distributes multi-level preload over distinct price levels (`BASE_PRICE + level * 100`) so
+  - distributes multi-level preload over distinct valid price levels (e.g., 50-tick steps from
+    `BASE_PRICE`, keeping the 2560-level preload inside the 262,144-tick price index window) so
     one market order crosses the requested number of levels.
 - Benchmark methods loop `BATCH_SIZE` times, resetting/filling the reused event without
   allocation and calling `matcher.matchNew(book, event)`, with
