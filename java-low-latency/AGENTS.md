@@ -46,6 +46,11 @@ Build notes:
 - The JMH config runs `AverageTime` + `SampleTime` with ZGC and GC/JFR profilers. Use
   `-PjmhInclude=<regex>` to run a subset. The old `stack` profiler was removed because its
   periodic thread dumps dominated allocation/JFR samples.
+- `MarketOrderBenchmark` is a matcher-level JMH benchmark for `OrderType.MARKET`: single-ask
+  and ten-level sweeps, partial fill + terminal cancel, empty-book cancel, result-cap last-slot
+  cancel, and a crossing-limit baseline. It preloads resting sell liquidity in
+  `@Setup(Level.Invocation)` because market orders never rest. Run it with
+  `./gradlew jmh -PjmhInclude=MarketOrderBenchmark`.
 
 ---
 
