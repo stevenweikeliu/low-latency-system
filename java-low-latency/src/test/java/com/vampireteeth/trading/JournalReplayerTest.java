@@ -81,6 +81,18 @@ class JournalReplayerTest {
     }
 
     @Test
+    void replaysMarketUnfilledCancellationReason() throws Exception {
+        Path journal = writeJournal("market-cancel.bin", cancel(33L, 7_003L, 8L));
+
+        var out = new StringBuilder();
+        new JournalReplayer(out).replay(journal);
+
+        assertThat(out.toString())
+                .isEqualTo("type,seq,orderId,priceTicks,quantity,restingOrderId,clientId,reasonCode\n"
+                        + "ORDER_CANCELLED,33,7003,,,,,8\n");
+    }
+
+    @Test
     void replaysOrderNewRecord() throws Exception {
         Path journal = writeJournal("new.bin",
                 newOrder(41L, 8_001L, 1_999_800L, 120L));

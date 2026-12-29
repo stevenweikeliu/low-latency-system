@@ -133,6 +133,26 @@ class TradeLoggingHandlerTest {
                 "execution seq=9 orderId=1002 price=2000100 qty=100");
     }
 
+    @Test
+    void logsMarketPartialFillsThenTerminalCancellation() throws Exception {
+        OrderEvent event = event();
+        event.orderType = OrderType.MARKET;
+        event.quantity = 250L;
+        event.setExecutionResult(2_000_000L, 60L, 101L, 1001L);
+        event.incResultCount();
+        event.setExecutionResult(2_000_100L, 40L, 102L, 1002L);
+        event.incResultCount();
+        event.setCancelledResult(OrderEvent.RejectionReason.MARKET_ORDER_UNFILLED, 150L);
+        event.incResultCount();
+
+        handler.onEvent(event, 7L, true);
+
+        assertThat(calls).containsExactly(
+                "execution seq=7 orderId=101 price=2000000 qty=60",
+                "execution seq=7 orderId=102 price=2000100 qty=40",
+                "cancelled seq=7 orderId=2001 reason=8");
+    }
+
     private static final class RecordingLogger implements TradeLogger {
         private final List<String> calls;
 

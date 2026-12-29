@@ -118,7 +118,7 @@ Important details:
 | Result-cap handling | Done — matching stops before a mutation that cannot be recorded; no unrecorded residual |
 | Rejection logging when the book is full | Event result only (`RESULT_REJECTED` is not journaled) |
 | Snapshots / WAL replay / restart | Not implemented (the journal has a read-only `JournalReplayer`) |
-| Market orders | Not implemented (limit price is always required) |
+| Market orders | Done — `OrderType.MARKET` sweeps the opposite side with an unbounded effective limit, never rests, and emits a terminal `RESULT_CANCELLED(MARKET_ORDER_UNFILLED)` for any remainder |
 | Risk pipeline | Not implemented |
 
 ---
@@ -139,13 +139,17 @@ Public API:
 ```java
 engine.setUpOrderBook(0, OrderBook.ticks(195.00)).start();
 long seq = engine.publishOrder(orderId, clientId, symbolId, priceTicks, qty, side, action);
+long marketSeq = engine.publishMarketOrder(orderId, clientId, symbolId, qty, side);
+// generalized overload:
+long seq2 = engine.publishOrder(orderId, clientId, symbolId, priceTicks, qty, side, action, orderType);
 OrderBook book = engine.getBook(0);
 engine.shutDown();
 ```
 
 `side`: `0 = BUY`, `1 = SELL`. `action`: `0 = NEW`, `1 = CANCEL`, `2 = MODIFY`.
-`publishOrder` claims `ringBuffer.next()`, calls `event.reset()`, fills the fields, then
-`publish(seq)` in a `finally`.
+`orderType`: `OrderType.LIMIT = 0`, `OrderType.MARKET = 1`.
+`publishOrder(...)` and `publishMarketOrder(...)` claim `ringBuffer.next()`, call
+`event.reset()`, fill the fields (including `orderType`), then `publish(seq)` in a `finally`.
 
 ### `OrderEventProcessor` / `OrderMatcher` / `OrderCanceller` / `OrderModifier`
 
@@ -153,22 +157,28 @@ All four package-private classes live in `OrderEventProcessor.java`.
 
 - `OrderEventProcessor` — the only action switch: `NEW → matchNew`, `CANCEL → cancel`,
   `MODIFY → modify`; unknown actions are ignored.
-- `OrderMatcher` — stateless matching walk for NEW orders and replacement matching. Handles
-  price rejection, duplicate-order pre-check, self-trade prevention, fills, residual resting,
-  and result-cap stop.
+- `OrderMatcher` — stateless matching walk for NEW orders and replacement matching. Uses three
+  stages: validation (supported order type, positive quantity, limit price range only for
+  `LIMIT`, duplicate-order pre-check), sweep with one effective limit price (`Long.MAX_VALUE`
+  for market buys / `Long.MIN_VALUE` for market sells), and remainder handling (`LIMIT` rests;
+  `MARKET` never rests and emits a terminal cancel). Handles self-trade prevention, fills, and
+  result-cap stop, reserving one slot for the market terminal cancel.
 - `OrderCanceller` — cancels by `orderId`, emits `RESULT_CANCELLED` or rejected
   `ORDER_NOT_FOUND`.
-- `OrderModifier` — validates the existing order, quantity and price range; same-price
-  decrease updates in place (`RESULT_MODIFIED`); same-price increase updates quantity and moves
-  to tail then emits `RESULT_CANCELLED` + `RESULT_NEW_ORDER` without matching; equal quantity
-  rejects `INVALID_QUANTITY`; price/side change cancels via `cancelOrderAt`, emits
-  `RESULT_CANCELLED`, then runs replacement matching for the requested quantity.
+- `OrderModifier` — accepts only `OrderType.LIMIT` (other types reject
+  `UNSUPPORTED_ORDER_TYPE` before any book mutation); validates the existing order, quantity and
+  price range; same-price decrease updates in place (`RESULT_MODIFIED`); same-price increase
+  updates quantity and moves to tail then emits `RESULT_CANCELLED` + `RESULT_NEW_ORDER` without
+  matching; equal quantity rejects `INVALID_QUANTITY`; price/side change cancels via
+  `cancelOrderAt`, emits `RESULT_CANCELLED`, then runs replacement matching for the requested
+  quantity. `OrderCanceller` ignores `orderType` (cancel addresses resting ids by id).
 
 ### `OrderEvent`
 
 One pre-allocated instance per ring slot, reused forever.
 
-- Ingress fields: `orderId, clientId, symbolId, priceTicks, quantity, side, action, seq`.
+- Ingress fields: `orderId, clientId, symbolId, priceTicks, quantity, side, action, orderType,
+  seq` (`OrderType` constants: `LIMIT = 0`, `MARKET = 1`; `reset()` defaults to `LIMIT`).
 - Results live in a single off-heap `MemorySegment` (`Arena.ofAuto()`), 16 slots × 64 bytes:
   `resultType` (int, offset 0), `failureReason` (byte, offset 4), `restingOrderId` (8),
   `restingOrderClientId` (16), `filledQty` (24), `executedPriceTicks` (32).
@@ -178,13 +188,18 @@ One pre-allocated instance per ring slot, reused forever.
   `SELF_TRADE_CANCELED = 0xFFFFFFFF`.
 - Rejection reasons: `ORDER_NOT_FOUND = 1`, `INVALID_QUANTITY = 2`,
   `PRICE_OUT_OF_RANGE = 3`, `DUPLICATE_ORDER_ID = 4`, `PRICE_LEVEL_FULL = 5`,
-  `BOOK_FULL = 6`.
+  `BOOK_FULL = 6`, `UNSUPPORTED_ORDER_TYPE = 7`, `MARKET_ORDER_UNFILLED = 8`.
 - `sellOrderId(i)` / `buyOrderId(i)` derive the pair from the aggressor's `side`.
 - `isCancelled()` is true only when the **last** result is CANCELLED or SELF_TRADE_CANCELED.
-- `remainingQty` is updated by execution results and `setNewOrderResult`/`setModifiedResult`.
+- `remainingQty` is updated by execution results,
+  `setNewOrderResult`/`setModifiedResult`, and `setCancelledResult(byte reason, long remaining)`
+  (the terminal market-unfilled cancel writer).
 - **Result cap (`MAX_RESULT_COUNT = 16`):** all writers range-check and ignore overflow, and
-  `hasResultCapacity()` lets the matcher stop **before** mutating the book for a fill/result
-  that cannot be recorded. A residual is only inserted if a result slot is available.
+  `hasResultCapacity()` / `hasResultCapacity(int reservedSlots)` let the matcher stop **before**
+  mutating the book for a fill/result that cannot be recorded. A residual is only inserted if a
+  result slot is available. Market orders reserve one slot for their terminal cancel; the last
+  remaining slot may only be used to fully complete the order, for a self-trade result, or for
+  the terminal cancel.
 
 **Event reuse:** an event is reset and refilled on the next publish. `reset()` clears ingress
 fields and `resultCount` but does not zero the off-heap result segment, so every result writer
@@ -290,26 +305,36 @@ OrderEventProcessor.process(book, event):
   MODIFY -> OrderModifier.modify
 
 OrderMatcher.matchNew:
-  if !priceRangeCheck -> RESULT_PRICE_REJECTED (failureReason 0)
-  if findOrder(orderId) != -1 -> RESULT_REJECTED(DUPLICATE_ORDER_ID)
-  walk opposite side:
+  validate:
+    orderType not LIMIT/MARKET -> RESULT_REJECTED(UNSUPPORTED_ORDER_TYPE)
+    quantity <= 0 -> RESULT_REJECTED(INVALID_QUANTITY)
+    orderType == LIMIT && !priceRangeCheck -> RESULT_PRICE_REJECTED (failureReason 0)
+    findOrder(orderId) != -1 -> RESULT_REJECTED(DUPLICATE_ORDER_ID)
+  effectiveLimit:
+    LIMIT  -> event.priceTicks()
+    MARKET -> BUY ? Long.MAX_VALUE : Long.MIN_VALUE
+  walk opposite side while best price crosses effectiveLimit:
     stop before a fill if !event.hasResultCapacity()
+    if MARKET && only one slot left && fill would not complete the order -> stop
+      (the last slot is reserved for the terminal cancel)
     self-trade -> RESULT_SELF_TRADE_CANCELED, drop aggressor residual
     fill = min(remaining, headQty)
     update head level (absolute qty); full fill removes the order from the index
     emit execution at the RESTING price
     if head empty, reload best level
   residual > 0 and not self-trade-cancelled and has capacity:
-    insertNewOrder at aggressor's limit on its own side
+    LIMIT: insertNewOrder at aggressor's limit on its own side
       true  -> RESULT_NEW_ORDER
       false -> RESULT_REJECTED(PRICE_LEVEL_FULL)
       throw -> RESULT_REJECTED(BOOK_FULL)
+    MARKET: never insert; RESULT_CANCELLED with MARKET_ORDER_UNFILLED and the remaining qty
 
 OrderCanceller.cancel:
   cancelOrder(orderId) true  -> RESULT_CANCELLED
                        false -> RESULT_REJECTED(ORDER_NOT_FOUND)
 
 OrderModifier.modify:
+  orderType != LIMIT -> rejected UNSUPPORTED_ORDER_TYPE (no book mutation)
   findOrder < 0 -> rejected ORDER_NOT_FOUND
   quantity <= 0 -> rejected INVALID_QUANTITY
   !priceRangeCheck -> rejected PRICE_OUT_OF_RANGE
@@ -431,13 +456,18 @@ generation — lexical order would put `.10` before `.2`. Run it with
   `PriceLevel`s; avoid creating multiple books unnecessarily in a test.
 - `OrderMatcherTest` — direct matching rules against a real book: resting, crossing, partial
   fills, self-trade, price range/wrap rejection, duplicate/level-full/book-full rejection,
-  result cap behavior, multi-level walk, FIFO.
+  result cap behavior, multi-level walk, FIFO, and market orders (multi-level sweep, terminal
+  `MARKET_ORDER_UNFILLED` cancel, no-liquidity cancel, skipped price range, self-trade stop,
+  result-slot reservation, unknown-type/non-positive-quantity rejection).
 - `OrderEventProcessorTest` — action dispatch NEW/CANCEL/MODIFY and unknown-action no-op.
-- `OrderCancellerTest` — cancel head/interior/unknown order.
+- `OrderCancellerTest` — cancel head/interior/unknown order and ignore order type.
 - `OrderModifierTest` — in-place decrease, higher-quantity move-to-tail, equal/invalid
-  quantity, unknown order, out-of-range price, price/side-change rematch, result cap.
-- `TradeLoggingHandlerTest` — result-slot → `TradeLogger` mapping for every result type.
-- `OrderEventTest` — result writers, remaining quantity, capacity/cap behavior.
+  quantity, unknown order, out-of-range price, price/side-change rematch, result cap, and
+  non-limit order-type rejection.
+- `TradeLoggingHandlerTest` — result-slot → `TradeLogger` mapping for every result type,
+  including market partial fills followed by a terminal cancel.
+- `OrderEventTest` — result writers, remaining quantity, capacity/cap behavior, order-type
+  reset defaults, and terminal-cancel writer stale-slot cleanup.
 - `PriceLevelStorageTest` — intrusive list add/remove/move/update, free-list reuse, capacity,
   reset, empty peek sentinels.
 - `PriceLevelTest` — FIFO, head reads/updates/full fill, wrap-around, capacity rejection,
