@@ -364,6 +364,45 @@ class MatchingEngineTest {
         assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
     }
 
+@Test
+void marketOrderSweepsAsksThenLogsPartialFillsAndTerminalCancel() {
+    engine.publishOrder(1, 100, 0, ticks(200.02), 100, Side.SELL, OrderAction.NEW);
+    engine.publishOrder(2, 200, 0, ticks(200.05), 50, Side.SELL, OrderAction.NEW);
+    sleep(50);
+
+    engine.publishMarketOrder(3, 300, 0, 200, Side.BUY);
+    sleep(50);
+
+    var book = engine.getBook(0);
+    assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+    assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+    assertThat(book.findOrder(3)).isEqualTo(-1);
+
+    List<String> executions = callsStartingWith("logExecution ");
+    assertThat(executions).hasSize(2);
+    assertThat(executions.get(0)).contains("orderId=1");
+    assertThat(executions.get(1)).contains("orderId=2");
+    assertThat(callsStartingWith("logOrderCancelled "))
+            .anyMatch(call -> call.contains("orderId=3") && call.contains("reason=8"));
+    assertThat(callsStartingWith("logOrderNew "))
+            .noneMatch(call -> call.contains("orderId=3"));
+}
+
+@Test
+void zeroLiquidityMarketOrderLogsSingleTerminalCancel() {
+    engine.publishOrder(7, 700, 0, 0, 100, Side.SELL, OrderAction.NEW, OrderType.MARKET);
+    sleep(50);
+
+    var book = engine.getBook(0);
+    assertThat(book.findOrder(7)).isEqualTo(-1);
+    assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+    assertThat(book.bestBid()).isEqualTo(Long.MIN_VALUE);
+    assertThat(callsStartingWith("logOrderCancelled "))
+            .containsExactly("logOrderCancelled seq=0 orderId=7 reason=8");
+    assertThat(callsStartingWith("logExecution ")).isEmpty();
+    assertThat(callsStartingWith("logOrderNew ")).isEmpty();
+}
+
     private List<String> callsStartingWith(String prefix) {
         return logger.calls.stream().filter(call -> call.startsWith(prefix)).toList();
     }

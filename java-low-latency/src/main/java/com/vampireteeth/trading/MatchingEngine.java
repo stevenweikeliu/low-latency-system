@@ -109,6 +109,12 @@ public class MatchingEngine {
 
     public long publishOrder(long orderId, long clientId, int symbolId,
                             long priceTicks, long quantity, int side, int action) {
+        return publishOrder(orderId, clientId, symbolId, priceTicks, quantity, side, action,
+                OrderType.LIMIT);
+    }
+
+    public long publishOrder(long orderId, long clientId, int symbolId,
+                            long priceTicks, long quantity, int side, int action, int orderType) {
         long seq = orderRing.next();
         try {
             var event = orderRing.get(seq);
@@ -120,11 +126,18 @@ public class MatchingEngine {
             event.quantity = quantity;
             event.side = side;
             event.action = action;
+            event.orderType = orderType;
             event.seq = seq;
         } finally {
             orderRing.publish(seq);
         }
         return seq;
+    }
+
+    public long publishMarketOrder(long orderId, long clientId, int symbolId,
+                                   long quantity, int side) {
+        return publishOrder(orderId, clientId, symbolId, 0L, quantity, side, OrderAction.NEW,
+                OrderType.MARKET);
     }
 
     public OrderBook getBook(int symbolId) {
