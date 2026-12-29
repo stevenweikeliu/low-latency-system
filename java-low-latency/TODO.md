@@ -19,6 +19,16 @@ price-time priority.
 - [ ] Tests: snapshot round-trip, recovery with journal tail replay, restart invariants
       (order index, bitmaps, best-level caches, FIFO priority).
 
+## Real historical trade data & simulation
+
+- [ ] Load real historical trade data downloaded from the internet, rebuild the order book
+      from the loaded data, and replay the trades/events for simulation purposes. Define the
+      supported input format first: trade prints (timestamp/price/qty) can be replayed as
+      aggressor orders but cannot reconstruct full book state; order-level or L2/L3 book data
+      is required to rebuild historical depth/FIFO. Also note the current journal records lack
+      `side`/`clientId` fields, so replaying our own journal cannot yet reconstruct the book
+      without richer records or snapshots.
+
 ## Done
 
 - [x] Market orders (`OrderType.LIMIT` / `OrderType.MARKET`, terminal
