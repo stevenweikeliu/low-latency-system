@@ -213,6 +213,10 @@ final class OrderModifier {
     }
 
     void modify(OrderBook book, OrderEvent event) {
+        if (event.orderType() != OrderType.LIMIT) {
+            reject(event, OrderEvent.RejectionReason.UNSUPPORTED_ORDER_TYPE);
+            return;
+        }
         long orderId = event.orderId();
         long location = book.findOrder(orderId);
         if (location < 0) {

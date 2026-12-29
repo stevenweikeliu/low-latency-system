@@ -250,4 +250,21 @@ class OrderModifierTest {
         assertThat(book.bestAskOrderId()).isEqualTo(1);
         assertThat(book.bestAskOrderQuantity()).isEqualTo(100);
     }
+
+    @Test
+    void modifyWithMarketOrderTypeRejectsWithoutCancellingTheRestingOrder() {
+        matcher.matchNew(book, newOrder(1, 100, Side.SELL, 2_000_200, 100));
+        OrderEvent modify = modifyOrder(1, 100, Side.SELL, 2_000_200, 50);
+        modify.orderType = OrderType.MARKET;
+
+        modifier.modify(book, modify);
+
+        assertThat(modify.resultCount()).isEqualTo(1);
+        assertThat(modify.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_REJECTED);
+        assertThat(modify.failureReason(0))
+                .isEqualTo(OrderEvent.RejectionReason.UNSUPPORTED_ORDER_TYPE);
+        assertThat(book.findOrder(1)).isNotEqualTo(-1);
+        assertThat(book.bestAskOrderId()).isEqualTo(1);
+        assertThat(book.bestAskOrderQuantity()).isEqualTo(100);
+    }
 }

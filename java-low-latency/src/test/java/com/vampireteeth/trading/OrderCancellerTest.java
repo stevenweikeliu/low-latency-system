@@ -69,4 +69,18 @@ class OrderCancellerTest {
         assertThat(book.findOrder(1)).isNotEqualTo(-1);
         assertThat(book.bestAskOrderId()).isEqualTo(1);
     }
+
+    @Test
+    void cancelIgnoresOrderTypeAndCancelsByOrderId() {
+        book.insertNewOrder(1, 100, 2_000_200, 100, 1, Side.SELL);
+        OrderEvent cancel = cancelOrder(1);
+        cancel.orderType = OrderType.MARKET;
+
+        canceller.cancel(book, cancel);
+
+        assertThat(cancel.resultCount()).isEqualTo(1);
+        assertThat(cancel.resultType(0)).isEqualTo(OrderEvent.ResultType.RESULT_CANCELLED);
+        assertThat(book.findOrder(1)).isEqualTo(-1);
+        assertThat(book.bestAsk()).isEqualTo(Long.MAX_VALUE);
+    }
 }
